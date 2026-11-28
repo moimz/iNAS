@@ -76,6 +76,8 @@ actor SyncEngine {
     // 폴더마다 한 번에 일 하나: 돌고 있으면 표시만 해 두고 끝나면 한 번 더
     private var running: Set<String> = []
     private var again: Set<String> = []
+    /// 나중 파일을 받는 동안 다른 받을 것이 새로 생긴 폴더: 받던 것을 마치고 멈춘 뒤 그것부터 받는다
+    private var urgent: Set<String> = []
     /// 변경 신호(FSEvents · 받은 뒤 등)로 훑을 곳 — 전체 재탐색보다 먼저
     private var pendingEvents: [String: Set<String>] = [:]
     /// 전체 재탐색이 필요한 폴더
@@ -174,8 +176,9 @@ actor SyncEngine {
             if let f = folders[c.id] {
                 let ignoresChanged = f.config.ignores != c.ignores
                 let pathChanged = f.config.path != c.path
+                let laterChanged = f.config.later != c.later
                 f.update(config: c)
-                if pathChanged || ignoresChanged { requestScan(c.id, nil) }
+                if pathChanged || ignoresChanged { requestScan(c.id, nil) } else if laterChanged { requestPull(c.id) }
             } else {
                 retired[c.id] = nil
                 folders[c.id] = SyncFolderIndex(config: c, me: identity.shortID, stateDir: stateDir)
@@ -287,6 +290,11 @@ actor SyncEngine {
             var list = f.remote[p.peer.keyID] ?? [:]
             for file in ix.files where Self.safeName(file.name) { list[file.name] = file }
             f.remote[p.peer.keyID] = list
+            // 나중 파일이 아닌 것이 새로 바뀌었으면 (내 것과 버전이 다름) 나중 파일 받기를 잠시 멈추고 먼저 받게
+            if ix.files.contains(where: { $0.kind != .directory && f.files[$0.name]?.version != $0.version
+                && !f.isIgnored($0.name) && !f.isLater($0.name) }) {
+                urgent.insert(ix.folder)
+            }
             requestPull(ix.folder)
         case .request(let r):
             serve(r, to: p)
@@ -723,7 +731,8 @@ actor SyncEngine {
         let rows = ordered.prefix(SyncFolderDetail.rowLimit).map { n in
             SyncFolderDetail.Transfer(since: since[n.file.name] ?? now, path: n.file.name, peer: n.from,
                                       done: pullDone[id]?[n.file.name] ?? 0, total: n.file.deleted ? 0 : n.file.size,
-                                      active: pullingNow[id]?.contains(n.file.name) == true)
+                                      active: pullingNow[id]?.contains(n.file.name) == true,
+                                      later: f.isLater(n.file.name) ? true : nil)
         }
         let count = files.count
         let bytes = files.reduce(Int64(0)) { $0 + ($1.file.deleted ? 0 : $1.file.size) }
@@ -739,6 +748,8 @@ actor SyncEngine {
         var lastBroadcast = Date()
         var lastSave = Date()
         var lastRows = Date.distantPast
+        /// 나중 파일을 받다가 다른 받을 것 때문에 멈춤
+        var yielded = false
         /// 이번에 다 받은 것 (상세 창 받기 줄에서 뺀다)
         var finished: Set<String> = []
         var stop = false
@@ -751,7 +762,10 @@ actor SyncEngine {
 
     private func pull(_ f: SyncFolderIndex) async {
         let id = f.config.id
+        urgent.remove(id)
         let needs = f.needed()
+        // needed() 는 나중 파일을 맨 끝에 둔다: 거기부터는 다른 받을 것이 새로 오면 멈추고 다시 줄 세운다
+        let laterStart = needs.firstIndex { !$0.file.deleted && $0.file.kind == .file && f.isLater($0.file.name) } ?? needs.count
         refreshReceive(f, needs)
         if needs.isEmpty {
             // 받을 것이 없으면 앞서 실패한 것도 없는 것이다 (실패했던 파일을 저쪽이 지우거나 되돌려 할 일이 사라진 경우 —
@@ -772,7 +786,13 @@ actor SyncEngine {
         }
         // 순서(폴더 → 파일 → 지움)는 지키고, 이어진 파일 내용 받기만 여러 개를 같이 한다
         var i = 0
-        while i < needs.count, !run.stop {
+        func yieldToNew() -> Bool {
+            guard i >= laterStart, urgent.contains(id) else { return false }
+            if !run.yielded { log("\(f.config.name) 나중 파일을 받다가 다른 변경이 와서 그것부터 받음") }
+            run.yielded = true
+            return true
+        }
+        while i < needs.count, !run.stop, !yieldToNew() {
             let g = needs[i].file
             guard !g.deleted, g.kind == .file else {
                 await pullOne(f, needs[i], needs, run)
@@ -780,7 +800,8 @@ actor SyncEngine {
                 continue
             }
             var j = i
-            while j < needs.count, !needs[j].file.deleted, needs[j].file.kind == .file { j += 1 }
+            // 나중 파일과 아닌 것은 다른 묶음으로 (나중 묶음은 중간에 멈출 수 있게)
+            while j < needs.count, !needs[j].file.deleted, needs[j].file.kind == .file, j != laterStart || j == i { j += 1 }
             let group = Array(needs[i..<j])
             i = j
             // 대소문자 · NFC/NFD 만 다른 이름은 맥 디스크에서 같은 파일이다 → 그런 게 섞이면 이 묶음은 하나씩
@@ -796,7 +817,7 @@ actor SyncEngine {
                 }
                 for _ in 0..<width { add() }
                 while await tg.next() != nil {
-                    if !run.stop { add() }
+                    if !run.stop, !yieldToNew() { add() }
                 }
             }
         }

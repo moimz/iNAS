@@ -188,6 +188,8 @@ struct SyncFolderConfig: Equatable {
     var name: String
     var path: String
     var ignores: String
+    /// 나중에 받을 파일 (예외 목록 문법). 받을 것 중 맞는 파일은 다른 것을 다 받은 뒤에
+    var later: String = ""
     /// 전체 재탐색 간격(초), 0 = 끔 (Syncthing 기본 1시간, 이 Mac 설정)
     var rescanInterval: TimeInterval = 3600
 }

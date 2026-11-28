@@ -10,6 +10,7 @@ struct FolderEditor: View {
     let onDelete: () -> Void
     @State private var name = ""
     @State private var ignores = ""
+    @State private var later = ""
     @Environment(\.openWindow) private var openWindow
     @AppStorage(FolderDetailView.tabRequestKey) private var tabRequest = ""
 
@@ -90,6 +91,20 @@ struct FolderEditor: View {
             }
 
             Section {
+                TextEditor(text: $later)
+                    .font(.body.monospaced())
+                    .frame(minHeight: 90)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: later) { _, new in
+                        if new != folders.folder(folderID)?.effectiveLater { folders.setLater(folderID, new) }
+                    }
+            } header: {
+                Text("나중에 받을 파일")
+            } footer: {
+                Text("동기화는 하지만, 받을 것이 여럿이면 이 파일들은 다른 것을 다 받은 뒤에 받습니다. 받는 도중 다른 변경이 오면 그것부터 받습니다. 빌드 결과물처럼 수가 많고 다시 만들 수 있는 것에. 문법은 동기화 예외와 같고, 모든 Mac 에 같게 적용됩니다(iCloud).")
+            }
+
+            Section {
                 Toggle("동기화", isOn: Binding(
                     get: { setting.enabled },
                     set: { folders.setEnabled(folderID, $0) }
@@ -167,6 +182,10 @@ struct FolderEditor: View {
         .onAppear {
             name = folders.folder(folderID)?.name ?? ""
             ignores = folders.folder(folderID)?.ignores ?? ""
+            later = folders.folder(folderID)?.effectiveLater ?? SyncFolder.defaultLater
+        }
+        .onChange(of: folders.folder(folderID)?.effectiveLater) { _, new in
+            if let new, new != later { later = new }
         }
         .onChange(of: folders.folder(folderID)?.ignores) { _, new in
             if let new, new != ignores { ignores = new }

@@ -278,7 +278,13 @@ private struct TransferTab: View {
                 TableColumn("파일") { r in
                     HStack(spacing: 6) {
                         if r.active { SyncStateSymbol(kind: .syncing) }
+                        // 나중에 받을 파일: 흐리게, 앞에 "나중"
+                        if r.later == true {
+                            Text("나중").font(.caption2).foregroundStyle(.secondary)
+                                .padding(.horizontal, 4).background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                        }
                         Text(r.path).lineLimit(1).truncationMode(.middle).help(r.path)
+                            .foregroundStyle(r.later == true ? .secondary : .primary)
                     }
                 }
                 TableColumn("기기") { r in

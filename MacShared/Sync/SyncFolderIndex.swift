@@ -26,6 +26,8 @@ final class SyncFolderIndex {
     let me: ShortID
     private let stateURL: URL
     private(set) var ignore: SyncIgnore
+    /// 나중에 받을 파일 규칙 (예외 목록 문법)
+    private(set) var later: SyncIgnore
 
     /// 이 기기 목록 (NFC 이름 → 항목)
     private(set) var files: [String: SyncFile] = [:]
@@ -46,6 +48,7 @@ final class SyncFolderIndex {
         self.config = config
         self.me = me
         self.ignore = SyncIgnore(config.ignores)
+        self.later = SyncIgnore(config.later)
         stateURL = Self.stateURL(stateDir: stateDir, folderID: config.id)
         if let data = try? Data(contentsOf: stateURL), let s = try? PropertyListDecoder().decode(Saved.self, from: data) {
             files = s.files
@@ -56,6 +59,7 @@ final class SyncFolderIndex {
 
     func update(config c: SyncFolderConfig) {
         if c.ignores != config.ignores { ignore = SyncIgnore(c.ignores) }
+        if c.later != config.later { later = SyncIgnore(c.later) }
         config = c
     }
 
@@ -109,6 +113,9 @@ final class SyncFolderIndex {
     }
 
     func isIgnored(_ name: String) -> Bool { Self.isInternal(name) || ignore.isIgnored(name) }
+
+    /// 나중에 받을 파일인지 (이름이나 위 폴더가 나중 규칙에 맞음)
+    func isLater(_ name: String) -> Bool { !later.isEmpty && later.isIgnored(name) }
 
     // MARK: 훑기
 
@@ -344,9 +351,14 @@ final class SyncFolderIndex {
             }
             out.append((g.file, from))
         }
-        // 폴더 먼저(얕은 것부터), 그다음 파일, 지움은 맨 끝(깊은 것부터) — Syncthing 순서
+        // 폴더 먼저(얕은 것부터), 그다음 파일, 지움(깊은 것부터) — Syncthing 순서.
+        // 나중에 받을 파일은 맨 끝 (폴더 만들기 · 지움은 네트워크 일이 없어 그대로 앞에서)
+        var lateFiles = Set<String>()
+        if !later.isEmpty {
+            for (g, _) in out where !g.deleted && g.kind != .directory && isLater(g.name) { lateFiles.insert(g.name) }
+        }
         return out.sorted { a, b in
-            func rank(_ f: SyncFile) -> Int { f.deleted ? 2 : (f.kind == .directory ? 0 : 1) }
+            func rank(_ f: SyncFile) -> Int { f.deleted ? 2 : (f.kind == .directory ? 0 : (lateFiles.contains(f.name) ? 3 : 1)) }
             let ra = rank(a.0), rb = rank(b.0)
             if ra != rb { return ra < rb }
             let da = a.0.name.split(separator: "/").count, db = b.0.name.split(separator: "/").count

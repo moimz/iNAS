@@ -9,6 +9,21 @@ struct SyncFolder: Identifiable, Codable, Equatable, Hashable {
     var name: String
     /// 동기화 예외 목록 (한 줄에 하나, Syncthing .stignore 문법). 모든 Mac 공통
     var ignores: String = SyncFolder.defaultIgnores
+    /// 나중에 받을 파일 (예외 목록과 같은 문법, 모든 Mac 공통). nil = 정한 적 없음 → 기본값
+    var later: String?
+
+    /// 나중에 받을 파일 기본값: 빌드 · 패키지 결과물 (다시 만들 수 있고 수가 많음)
+    static let defaultLater = """
+    DerivedData*
+    node_modules
+    .build
+    build
+    dist
+    Pods
+    .gradle
+    """
+
+    var effectiveLater: String { later ?? Self.defaultLater }
 
     /// 새 폴더의 예외 목록 기본값: 맥이 저절로 만드는 파일
     static let defaultIgnores = """
@@ -21,10 +36,11 @@ struct SyncFolder: Identifiable, Codable, Equatable, Hashable {
     (?d).TemporaryItems
     """
 
-    init(id: String, name: String, ignores: String = SyncFolder.defaultIgnores) {
+    init(id: String, name: String, ignores: String = SyncFolder.defaultIgnores, later: String? = nil) {
         self.id = id
         self.name = name
         self.ignores = ignores
+        self.later = later
     }
 
     // 예외 목록이 없던 옛 캐시도 읽히게
@@ -33,6 +49,7 @@ struct SyncFolder: Identifiable, Codable, Equatable, Hashable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         ignores = try c.decodeIfPresent(String.self, forKey: .ignores) ?? ""
+        later = try c.decodeIfPresent(String.self, forKey: .later)
     }
 }
 
@@ -176,7 +193,7 @@ enum SyncCloud {
     static func folder(from r: CKRecord) -> SyncFolder? {
         guard r.recordType == folderRecordType else { return nil }
         return SyncFolder(id: r.recordID.recordName, name: r["name"] as? String ?? "",
-                          ignores: r["ignores"] as? String ?? SyncFolder.defaultIgnores)
+                          ignores: r["ignores"] as? String ?? SyncFolder.defaultIgnores, later: r["later"] as? String)
     }
 }
 

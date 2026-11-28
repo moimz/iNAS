@@ -87,7 +87,7 @@ final class SyncFolderStore: ObservableObject {
             let key = real.hasSuffix("/") ? real : real + "/"
             if taken.contains(where: { key.hasPrefix($0) || $0.hasPrefix(key) }) { continue }
             taken.append(key)
-            out.append(SyncFolderConfig(id: f.id, name: f.name, path: path, ignores: f.ignores,
+            out.append(SyncFolderConfig(id: f.id, name: f.name, path: path, ignores: f.ignores, later: f.effectiveLater,
                                         rescanInterval: TimeInterval((s.rescanMinutes ?? 60) * 60)))
         }
         return out
@@ -123,6 +123,10 @@ final class SyncFolderStore: ObservableObject {
     /// 예외 목록 바꾸기
     func setIgnores(_ id: String, _ text: String) {
         edit(id) { $0.ignores = text }
+    }
+
+    func setLater(_ id: String, _ text: String) {
+        edit(id) { $0.later = text }
     }
 
     /// 화면에는 바로, iCloud 에는 입력이 1초 멈추면 올린다 (두 Mac 에서 동시에 고치면 나중에 올린 쪽이 남는다)
@@ -356,7 +360,8 @@ final class SyncFolderStore: ObservableObject {
                     guard case .success(let m) = result, m.record.recordType == Self.recordType else { continue }
                     let id = m.record.recordID.recordName
                     let f = pendingEdits[id] ?? SyncFolder(
-                        id: id, name: m.record["name"] as? String ?? "", ignores: m.record["ignores"] as? String ?? SyncFolder.defaultIgnores
+                        id: id, name: m.record["name"] as? String ?? "", ignores: m.record["ignores"] as? String ?? SyncFolder.defaultIgnores,
+                        later: m.record["later"] as? String
                     )
                     if let i = folders.firstIndex(where: { $0.id == id }) {
                         if folders[i] != f { folders[i] = f; changed = true }
@@ -415,6 +420,8 @@ final class SyncFolderStore: ObservableObject {
         let rec = CKRecord(recordType: recordType, recordID: CKRecord.ID(recordName: f.id, zoneID: SyncDiscovery.zoneID))
         rec["name"] = f.name
         rec["ignores"] = f.ignores
+        // 정한 적 없으면 칸을 안 쓴다 (스키마에 칸이 생기기 전 운영 iCloud 에도 저장되게)
+        if let later = f.later { rec["later"] = later }
         return rec
     }
 

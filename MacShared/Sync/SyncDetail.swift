@@ -41,6 +41,8 @@ struct SyncFolderDetail: Codable, Equatable {
         var total: Int64
         /// 지금 주고받는 중
         var active: Bool
+        /// 나중에 받을 파일 (흐리게). 옛 버전 Mac 의 상세에는 없음
+        var later: Bool? = nil
         var id: String { peer + "|" + path }
     }
 

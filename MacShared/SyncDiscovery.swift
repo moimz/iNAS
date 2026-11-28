@@ -834,7 +834,7 @@ final class SyncDiscovery: ObservableObject {
                 )
                 try await saveChecked(record(from: seed), in: db)
                 _ = try await db.modifyRecords(saving: [], deleting: [CKRecord.ID(recordName: seed.id, zoneID: zoneID)])
-                let folder = SyncFolder(id: "schema-seed-folder", name: "seed")
+                let folder = SyncFolder(id: "schema-seed-folder", name: "seed", later: "seed")
                 try await SyncFolderStore.save(folder, in: db)
                 _ = try await db.modifyRecords(saving: [], deleting: [CKRecord.ID(recordName: folder.id, zoneID: zoneID)])
                 let block = CKRecord(recordType: blockRecordType, recordID: CKRecord.ID(recordName: "schema-seed-block", zoneID: zoneID))
