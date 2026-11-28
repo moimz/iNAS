@@ -58,8 +58,8 @@ final class SyncFolderIndex {
     }
 
     func update(config c: SyncFolderConfig) {
-        if c.ignores != config.ignores { ignore = SyncIgnore(c.ignores) }
-        if c.later != config.later { later = SyncIgnore(c.later) }
+        if c.ignores != config.ignores { ignore = SyncIgnore(c.ignores); ignoredCache = [:] }
+        if c.later != config.later { later = SyncIgnore(c.later); laterCache = [:] }
         config = c
     }
 
@@ -112,10 +112,27 @@ final class SyncFolderIndex {
         return name == markerName || base.hasPrefix(tempPrefix)
     }
 
-    func isIgnored(_ name: String) -> Bool { Self.isInternal(name) || ignore.isIgnored(name) }
+    /// 규칙 판정 결과 (이름 → 맞음). 상태를 셀 때마다 폴더의 모든 이름에 정규식을 다시 돌리면,
+    /// 큰 폴더(수십만 개)에서 다른 Mac 이 1초마다 받은 것을 알려 올 때 엔진이 그 계산에 묶여
+    /// 새 변경을 늦게 알아채고 늦게 알렸다 (2026-11-29, 3.1.1). 규칙이 바뀌면 비운다
+    private var ignoredCache: [String: Bool] = [:]
+    private var laterCache: [String: Bool] = [:]
+
+    func isIgnored(_ name: String) -> Bool {
+        if let v = ignoredCache[name] { return v }
+        let v = Self.isInternal(name) || ignore.isIgnored(name)
+        ignoredCache[name] = v
+        return v
+    }
 
     /// 나중에 받을 파일인지 (이름이나 위 폴더가 나중 규칙에 맞음)
-    func isLater(_ name: String) -> Bool { !later.isEmpty && later.isIgnored(name) }
+    func isLater(_ name: String) -> Bool {
+        if later.isEmpty { return false }
+        if let v = laterCache[name] { return v }
+        let v = later.isIgnored(name)
+        laterCache[name] = v
+        return v
+    }
 
     // MARK: 훑기
 

@@ -101,7 +101,7 @@ struct FolderDetailView: View {
             while !Task.isCancelled {
                 let d = await agent.folderDetail(folderID, peer: target.peer)
                 if isMe {
-                    if let d { detail = d }
+                    if let d, !d.waiting { detail = d }
                 } else {
                     unreachable = d == nil
                     if let d, !(d.waiting && detail != nil) { detail = d }

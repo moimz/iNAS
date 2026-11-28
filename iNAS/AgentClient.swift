@@ -61,12 +61,14 @@ final class AgentClient: ObservableObject {
     }
 
     /// 폴더 상세 창 정보 (창이 열려 있는 동안 1초마다). peer 가 있으면 그 Mac 에 달라고 해서 (연결 없으면 nil)
+    /// nil = 그 Mac 과 연결 없음. 에이전트가 3초 안에 답하지 않으면(바쁨) `.waiting` — 연결이 없는 것과 섞지 않는다
+    /// (큰 폴더를 세느라 에이전트가 묶였을 때 다른 Mac 상세가 "연결돼 있지 않습니다" 로 깜빡였다, 2026-11-29)
     func folderDetail(_ folderID: String, peer: String? = nil) async -> SyncFolderDetail? {
         guard let p = proxy() else { return nil }
         return await withCheckedContinuation { cont in
             let once = Once()
             p.fetchFolderDetail(folderID, peer: peer ?? "") { data in once.run { cont.resume(returning: SyncFolderDetail.decode(data)) } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { once.run { cont.resume(returning: nil) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { once.run { cont.resume(returning: .waiting) } }
         }
     }
 
