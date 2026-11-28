@@ -697,10 +697,13 @@ actor SyncEngine {
         detail.record(f.config.id, list)
     }
 
-    /// 받을 것: 들어온 시각을 기억하고(새것 추가 · 끝난 것 빼기) 상세 창 줄을 만든다
-    private func refreshReceive(_ f: SyncFolderIndex, _ needs: [(file: SyncFile, from: String)]) {
+    /// 받을 것: 들어온 시각을 기억하고(새것 추가 · 끝난 것 빼기) 상세 창 줄을 만든다.
+    /// 받는 동안에는 `finished`(이번에 다 받은 것)를 빼고, 지금 받는 중인 것을 앞에 둔다 —
+    /// 받을 것이 줄 수보다 많을 때 다 받은 줄만 남아 있지 않고 앞의 줄이 계속 바뀌게
+    private func refreshReceive(_ f: SyncFolderIndex, _ allNeeds: [(file: SyncFile, from: String)], finished: Set<String> = []) {
         let id = f.config.id
         let now = Date()
+        let needs = finished.isEmpty ? allNeeds : allNeeds.filter { !finished.contains($0.file.name) }
         var since = needSince[id] ?? [:]
         let names = Set(needs.map(\.file.name))
         since = since.filter { names.contains($0.key) }
@@ -708,7 +711,9 @@ actor SyncEngine {
         needSince[id] = since
         pullDone[id] = (pullDone[id] ?? [:]).filter { names.contains($0.key) }
         let files = needs.filter { $0.file.kind != .directory }
-        let rows = files.prefix(SyncFolderDetail.rowLimit).map { n in
+        let busy = pullingNow[id] ?? []
+        let ordered = busy.isEmpty ? files : files.filter { busy.contains($0.file.name) } + files.filter { !busy.contains($0.file.name) }
+        let rows = ordered.prefix(SyncFolderDetail.rowLimit).map { n in
             SyncFolderDetail.Transfer(since: since[n.file.name] ?? now, path: n.file.name, peer: n.from,
                                       done: pullDone[id]?[n.file.name] ?? 0, total: n.file.deleted ? 0 : n.file.size,
                                       active: pullingNow[id]?.contains(n.file.name) == true)
@@ -727,6 +732,8 @@ actor SyncEngine {
         var lastBroadcast = Date()
         var lastSave = Date()
         var lastRows = Date.distantPast
+        /// 이번에 다 받은 것 (상세 창 받기 줄에서 뺀다)
+        var finished: Set<String> = []
         var stop = false
         var localBlocks: [Data: (String, Int64)] = [:]
     }
@@ -820,6 +827,7 @@ actor SyncEngine {
             case (false, .file): changedNames = try await pullFile(f, g, from: p, localBlocks: run.localBlocks)
             }
             run.rescans += changedNames
+            run.finished.insert(g.name)
             if let rec = f.files[g.name] { run.done += 1; run.unsent.append(rec) }
             if g.kind != .directory {
                 let action: SyncFolderDetail.Change.Action = g.deleted ? .deleted : ((before == nil || before!.deleted) ? .added : .modified)
@@ -859,7 +867,7 @@ actor SyncEngine {
     private func refreshReceiveSoon(_ f: SyncFolderIndex, _ needs: [(file: SyncFile, from: String)], _ run: PullRun) {
         guard Date().timeIntervalSince(run.lastRows) >= 0.5 else { return }
         run.lastRows = Date()
-        refreshReceive(f, needs)
+        refreshReceive(f, needs, finished: run.finished)
     }
 
     private func diskName(_ f: SyncFolderIndex, _ name: String) -> String {

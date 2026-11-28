@@ -67,7 +67,8 @@ final class SyncDiscovery: ObservableObject {
     private var allDevices: [String: SyncDevice] = [:]
     private var lastSaved: SyncDevice?
     private var lastSavedAt = Date.distantPast
-    private lazy var database = CKContainer(identifier: Self.containerID).privateCloudDatabase
+    /// 컨테이너는 SyncCloud 가 붙잡아 둔다 (연결이 끊기면 새로 만듦)
+    private var database: CKDatabase { SyncCloud.database }
 
     /// 다시 붙기 전 기다림
     private var nextDial: [String: Date] = [:]
@@ -441,7 +442,7 @@ final class SyncDiscovery: ObservableObject {
     private func pollICloudOnce(forceSave: Bool) async {
         do {
             if !zoneReady {
-                let status = try await CKContainer(identifier: Self.containerID).accountStatus()
+                let status = try await SyncCloud.container.accountStatus()
                 guard status == .available else {
                     iCloudOK = false
                     iCloudStatus = "iCloud 를 쓸 수 없음 (\(status.rawValue)) — 시스템 설정에서 iCloud 로그인 확인"
@@ -471,6 +472,10 @@ final class SyncDiscovery: ObservableObject {
             iCloudOK = false
             iCloudStatus = "iCloud 오류: \(error.localizedDescription)"
             note(iCloudStatus)
+            if SyncCloud.isClientGone(error) {
+                SyncCloud.resetContainer()
+                note("iCloud 연결이 끊긴 채라 컨테이너를 새로 만듦")
+            }
             if let ck = error as? CKError, ck.code == .changeTokenExpired { changeToken = nil }
         }
     }
@@ -818,7 +823,7 @@ final class SyncDiscovery: ObservableObject {
     nonisolated static func runSchemaSeed() -> Never {
         Task.detached {
             do {
-                let db = CKContainer(identifier: containerID).privateCloudDatabase
+                let db = SyncCloud.database
                 _ = try await db.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
                 let seed = SyncDevice(
                     id: "schema-seed", name: "seed", model: "seed", modelID: "seed", os: "seed", appVersion: "seed",

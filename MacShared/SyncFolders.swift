@@ -26,7 +26,8 @@ final class SyncFolderStore: ObservableObject {
     @Published private(set) var unsynced: Set<String> = []
     private static let unsyncedKey = "syncFoldersUnsynced"
 
-    private lazy var database = CKContainer(identifier: SyncDiscovery.containerID).privateCloudDatabase
+    /// 컨테이너는 SyncCloud 가 붙잡아 둔다 (연결이 끊기면 새로 만듦)
+    private var database: CKDatabase { SyncCloud.database }
     private var zoneReady = false
     private var changeToken: CKServerChangeToken?
     private var timer: Timer?
@@ -384,6 +385,10 @@ final class SyncFolderStore: ObservableObject {
         } catch {
             iCloudError = "iCloud 오류: \(error.localizedDescription)"
             Log.app.error("folders: \(self.iCloudError ?? "", privacy: .public)")
+            if SyncCloud.isClientGone(error) {
+                SyncCloud.resetContainer()
+                Log.app.error("folders: iCloud 연결이 끊긴 채라 컨테이너를 새로 만듦")
+            }
             if let ck = error as? CKError, ck.code == .changeTokenExpired { changeToken = nil }
         }
     }

@@ -107,7 +107,7 @@ enum SyncCache {
 
 /// iCloud 개인 DB 의 Sync 영역 읽기 · 이 기기 기록 올리기
 enum SyncCloudFetch {
-    private static var database: CKDatabase { CKContainer(identifier: SyncCloud.containerID).privateCloudDatabase }
+    private static var database: CKDatabase { SyncCloud.database }
 
     /// 기기 · 폴더 기록을 모두 받아 캐시에 넣는다 (영역이 작아 매번 처음부터)
     @discardableResult

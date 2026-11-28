@@ -107,6 +107,25 @@ enum SyncCloud {
     /// 이만큼 소식이 없으면 꺼진 기기로 본다 (Mac 은 iCloud 기록을 1분마다 올림)
     static let staleAfter: TimeInterval = 3 * 60
 
+    /// 앱 전체가 같이 쓰는 컨테이너. 컨테이너를 붙잡지 않고 DB 만 들고 있으면 언젠가 iCloud 데몬과의 연결이 끊긴 채로 남아
+    /// 그 DB 로 내는 요청이 모두 "Client went away before operation … could be validated" 로 실패했다 (맥북 에이전트, 3.1)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var shared = CKContainer(identifier: containerID)
+
+    static var container: CKContainer { lock.withLock { shared } }
+    static var database: CKDatabase { container.privateCloudDatabase }
+
+    /// 연결이 끊긴 채 남은 것 같으면 컨테이너를 새로 만든다 (다음 요청부터 새 연결)
+    static func resetContainer() {
+        lock.withLock { shared = CKContainer(identifier: containerID) }
+    }
+
+    /// 다시 해도 같은 실패가 나는 연결 끊김인지: CloudKit 이 따로 코드를 주지 않아 글로 본다
+    static func isClientGone(_ error: Error) -> Bool {
+        let text = (error as NSError).localizedDescription + " " + String(describing: error)
+        return text.contains("Client went away")
+    }
+
     static func record(from d: SyncDevice) -> CKRecord {
         let rec = CKRecord(recordType: deviceRecordType, recordID: CKRecord.ID(recordName: d.id, zoneID: zoneID))
         rec["name"] = d.name
