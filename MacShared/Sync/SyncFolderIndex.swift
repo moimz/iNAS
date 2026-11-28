@@ -266,8 +266,23 @@ final class SyncFolderIndex {
 
         // 지워진 것: 목록에 있는데 안 보임 (예외가 된 것은 그대로 둔다)
         let now = Int64(Date().timeIntervalSince1970 * 1e9)
+        // 훑은 범위: 경로를 한 번만 정규화해 두고, 이름마다 자기와 위 폴더들만 찾아본다.
+        // (이름마다 경로 목록 전체를 정규화하며 비교하면, 변경 신호가 많은 바퀴에서 수십만 × 수천 번이 되어
+        //  엔진이 몇 분씩 묶이고 그동안 다른 Mac 의 연결도 못 받았다 — 2026-11-29, 3.1.2)
+        let scopeSet: Set<String>? = subpaths.flatMap { sub in
+            sub.contains(where: \.isEmpty) ? nil : Set(sub.map { $0.precomposedStringWithCanonicalMapping })
+        }
+        func inScope(_ name: String) -> Bool {
+            guard let scopeSet else { return true }
+            var n = Substring(name)
+            while true {
+                if scopeSet.contains(String(n)) { return true }
+                guard let slash = n.lastIndex(of: "/") else { return false }
+                n = n[..<slash]
+            }
+        }
         for (name, f) in files where !f.deleted && !seen.contains(name) {
-            if let sub = subpaths, !sub.contains(where: { $0.isEmpty || name == $0.precomposedStringWithCanonicalMapping || name.hasPrefix($0.precomposedStringWithCanonicalMapping + "/") }) { continue }
+            if !inScope(name) { continue }
             if isIgnored(name) { continue }
             sequence += 1
             var d = f
