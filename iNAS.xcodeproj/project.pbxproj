@@ -104,6 +104,11 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		E50000000000000000000001 /* SyncCore */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SyncCore;
+			sourceTree = "<group>";
+		};
 		D4000000000000000000000A /* MacShared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = MacShared;
@@ -188,6 +193,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000005 /* iNAS */,
+				E50000000000000000000001 /* SyncCore */,
 				D4000000000000000000000A /* MacShared */,
 				D4000000000000000000000B /* iNASAgent */,
 				A10000000000000000000008 /* Support */,
@@ -245,6 +251,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				E50000000000000000000001 /* SyncCore */,
 				D4000000000000000000000B /* iNASAgent */,
 				D4000000000000000000000A /* MacShared */,
 			);
@@ -273,6 +280,7 @@
 				D40000000000000000000005 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				E50000000000000000000001 /* SyncCore */,
 				A10000000000000000000005 /* iNAS */,
 				D4000000000000000000000A /* MacShared */,
 			);
@@ -302,6 +310,7 @@
 				B20000000000000000000017 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				E50000000000000000000001 /* SyncCore */,
 				B20000000000000000000030 /* App */,
 				B20000000000000000000033 /* Shared */,
 			);
@@ -326,6 +335,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				E50000000000000000000001 /* SyncCore */,
 				B20000000000000000000031 /* FileProvider */,
 				B20000000000000000000033 /* Shared */,
 			);
@@ -350,6 +360,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				E50000000000000000000001 /* SyncCore */,
 				B20000000000000000000032 /* FileProviderUI */,
 				B20000000000000000000033 /* Shared */,
 			);
@@ -829,7 +840,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = iOS/FileProvider.entitlements;
+				CODE_SIGN_ENTITLEMENTS = iOS/FileProviderUI.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = XSDBV8D2XL;
@@ -853,7 +864,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = iOS/FileProvider.entitlements;
+				CODE_SIGN_ENTITLEMENTS = iOS/FileProviderUI.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = XSDBV8D2XL;

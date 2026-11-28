@@ -3,68 +3,6 @@ import CloudKit
 import Foundation
 import Network
 
-/// 같은 iCloud 계정의 기기에 기록한 "나는 누구, 어디서 기다림"
-struct SyncDevice: Identifiable, Codable, Equatable {
-    var id: String
-    var name: String
-    var model: String
-    var modelID: String
-    var os: String
-    var appVersion: String
-    var localIP: String
-    var publicIP: String
-    /// 바깥에서 붙을 포트 (공유기에 연 포트, 공인 IP 바로면 대기 포트)
-    var port: Int
-    /// 이 기기 안에서 기다리는 포트
-    var internalPort: Int
-    /// "UPnP (ipTIME A3008-MU)", "공인 IP 바로", "열지 못함: …"
-    var portMethod: String
-    /// 바깥에서 붙을 수 있다고 보는지 (포트를 열었거나 공인 IP 바로)
-    var reachable: Bool
-    var updatedAt: Date
-    /// 이 기기가 본 다른 기기(아이디)와의 연결. CloudKit 칸 이름은 reach (운영 스키마를 다시 안 올리려고 그대로 씀)
-    var links: [String: SyncLinkInfo]
-    /// 동기화 공개 키(Curve25519, base64). 같은 iCloud 계정의 이 키를 가진 기기만 암호화 연결을 맺을 수 있다
-    var publicKey: String = ""
-    /// 이 기기가 동기화하는 폴더(고유값 → 상태). 각 기기가 자기 기록에만 쓰므로 충돌이 없다 (아이폰은 이걸 보고 붙을 Mac 을 고른다)
-    var folders: [String: SyncDeviceFolder] = [:]
-}
-
-/// 기기 기록에 올리는 폴더 상태 (로컬 경로는 안 올린다)
-struct SyncDeviceFolder: Codable, Equatable {
-    var state: String
-    var needItems: Int
-    var lastSync: Date?
-}
-
-/// 지운(차단한) 기기: 이 키는 다시 올라와도 믿지 않는다 (기록 이름 = 키 아이디)
-struct SyncBlockedDevice: Codable, Equatable, Identifiable {
-    var keyID: String
-    var name: String
-    var revokedAt: Date
-    var id: String { keyID }
-}
-
-/// 한 기기와의 연결 상태
-struct SyncLinkInfo: Codable, Equatable {
-    var up: Bool
-    /// 내가 붙었는지(아니면 저쪽이 붙어 옴)
-    var outgoing: Bool
-    /// "외부 1.2.3.4:47731", "내부 192.168.0.5:47731", 받은 쪽은 상대 주소
-    var via: String
-    var since: Date?
-    var lastSeen: Date?
-    var rtt: Int?
-    var error: String?
-    var at: Date
-    /// 접속 떠보기(TCP 만 열었다 닫음, 10분마다): 이 기기가 저쪽 지금 주소로 닿는지. 연결 기록이 바뀌어도 남긴다
-    var probeOK: Bool? = nil
-    var probeVia: String? = nil
-    var probeAt: Date? = nil
-    var probeError: String? = nil
-}
-
-/// 두 기기 사이에 누가 붙을지
 enum SyncRole: Equatable {
     case dial(host: String, port: Int, via: String, reason: String)
     case wait(reason: String)
@@ -83,12 +21,12 @@ enum SyncRole: Equatable {
 /// 네트워크 확인 1분, iCloud 목록 15초, 연결 관리 5초마다 (앱이 떠 있는 동안).
 @MainActor
 final class SyncDiscovery: ObservableObject {
-    nonisolated static let containerID = "iCloud.com.moimz.iNAS"
-    nonisolated static let recordType = "SyncDevice"
+    nonisolated static let containerID = SyncCloud.containerID
+    nonisolated static let recordType = SyncCloud.deviceRecordType
     static let basePort: UInt16 = 47731
-    nonisolated static let zoneID = CKRecordZone.ID(zoneName: "Sync", ownerName: CKCurrentUserDefaultName)
+    nonisolated static let zoneID = SyncCloud.zoneID
     /// 이만큼 소식이 없으면 꺼진 기기로 본다 (iCloud 기록은 1분마다 올림)
-    static let staleAfter: TimeInterval = 3 * 60
+    static let staleAfter = SyncCloud.staleAfter
 
     @Published private(set) var me: SyncDevice
     @Published private(set) var peers: [SyncDevice] = []
@@ -575,52 +513,11 @@ final class SyncDiscovery: ObservableObject {
         }
     }
 
-    nonisolated private static func record(from d: SyncDevice) -> CKRecord {
-        let rec = CKRecord(recordType: Self.recordType, recordID: CKRecord.ID(recordName: d.id, zoneID: Self.zoneID))
-        rec["name"] = d.name
-        rec["model"] = d.model
-        rec["modelID"] = d.modelID
-        rec["os"] = d.os
-        rec["appVersion"] = d.appVersion
-        rec["localIP"] = d.localIP
-        rec["publicIP"] = d.publicIP
-        rec["port"] = d.port
-        rec["internalPort"] = d.internalPort
-        rec["portMethod"] = d.portMethod
-        rec["reachable"] = d.reachable ? 1 : 0
-        rec["updatedAt"] = d.updatedAt
-        rec["reach"] = String(decoding: (try? json.encode(d.links)) ?? Data("{}".utf8), as: UTF8.self)  // 칸 이름은 운영 스키마 그대로 reach
-        rec["publicKey"] = d.publicKey
-        rec["folders"] = String(decoding: (try? json.encode(d.folders)) ?? Data("{}".utf8), as: UTF8.self)
-        return rec
-    }
+    nonisolated private static func record(from d: SyncDevice) -> CKRecord { SyncCloud.record(from: d) }
 
-    nonisolated private static let json: JSONEncoder = {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }()
+    private static func device(from r: CKRecord) -> SyncDevice? { SyncCloud.device(from: r) }
 
-    private static let jsonDecoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }()
-
-    private static func device(from r: CKRecord) -> SyncDevice? {
-        guard r.recordType == recordType else { return nil }
-        let links = (r["reach"] as? String).flatMap { try? jsonDecoder.decode([String: SyncLinkInfo].self, from: Data($0.utf8)) } ?? [:]
-        return SyncDevice(
-            id: r.recordID.recordName, name: r["name"] as? String ?? "?", model: r["model"] as? String ?? "",
-            modelID: r["modelID"] as? String ?? "", os: r["os"] as? String ?? "", appVersion: r["appVersion"] as? String ?? "",
-            localIP: r["localIP"] as? String ?? "", publicIP: r["publicIP"] as? String ?? "",
-            port: r["port"] as? Int ?? 0, internalPort: r["internalPort"] as? Int ?? 0,
-            portMethod: r["portMethod"] as? String ?? "", reachable: (r["reachable"] as? Int ?? 0) != 0,
-            updatedAt: r["updatedAt"] as? Date ?? .distantPast, links: links,
-            publicKey: r["publicKey"] as? String ?? "",
-            folders: (r["folders"] as? String).flatMap { try? jsonDecoder.decode([String: SyncDeviceFolder].self, from: Data($0.utf8)) } ?? [:]
-        )
-    }
+    private static var jsonDecoder: JSONDecoder { SyncCloud.jsonDecoder }
 
     // MARK: 역할 · 연결 유지
 

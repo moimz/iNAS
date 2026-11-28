@@ -71,6 +71,8 @@ enum SyncMessage: Codable {
         var proof: Data
         /// 이 기기에서 켜진 폴더 아이디
         var folders: [String]
+        /// 손님 기기(아이폰 · 아이패드): 폴더를 동기화하지 않고 그때그때 물어서 읽기만 한다
+        var client: Bool? = nil
     }
 
     struct Index: Codable {
@@ -101,6 +103,32 @@ enum SyncMessage: Codable {
         var detail: Data
     }
 
+    /// 손님 기기(아이폰)의 물음: 폴더를 통째로 받지 않고 한 폴더 목록 · 한 항목 · 바뀐 것만 묻는다.
+    /// 내용은 Request(블록) 로 받는다
+    struct ClientAsk: Codable {
+        enum Kind: Codable {
+            /// 이 폴더 바로 아래 항목 ("" = 맨 위). 블록은 빼고 보낸다
+            case list(String)
+            /// 이 항목 하나 (파일이면 블록 포함)
+            case item(String)
+            /// 이 순번 뒤로 바뀐 항목 (지운 것 포함, 블록 뺌). 많으면 나눠 보낸다(more)
+            case changes(Int64)
+        }
+        var id: Int
+        var folder: String
+        var kind: Kind
+    }
+
+    struct ClientReply: Codable {
+        var id: Int
+        /// 답한 Mac 목록의 지금 순번 (바뀐 것 물을 때 기준). changes 면 담은 마지막 순번
+        var sequence: Int64
+        var entries: [SyncFile]
+        /// changes: 더 남음
+        var more: Bool
+        var error: String?
+    }
+
     case hello(Hello)
     case index(Index)
     case request(Request)
@@ -113,6 +141,9 @@ enum SyncMessage: Codable {
     case detailReply(DetailReply)
     /// 이 폴더를 지금 전체 재탐색해 달라 (상세 창 [지금 재탐색])
     case rescanAsk(String)
+    /// 손님 기기 ↔ Mac (Mac 끼리는 주고받지 않는다 — 옛 Mac 은 모르는 말이라 끊는다)
+    case clientAsk(ClientAsk)
+    case clientReply(ClientReply)
 }
 
 /// 길이(4바이트) + 표시(1바이트, 1 = lzfse 압축) + binary plist

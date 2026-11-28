@@ -2,39 +2,6 @@ import AppKit
 import CloudKit
 import Foundation
 
-/// 동기화할 폴더. iCloud 에는 고유값(레코드 이름) · 폴더명 · 예외 목록이 올라가고 모든 Mac 에서 같게 보인다.
-struct SyncFolder: Identifiable, Codable, Equatable, Hashable {
-    var id: String
-    var name: String
-    /// 동기화 예외 목록 (한 줄에 하나, Syncthing .stignore 문법). 모든 Mac 공통
-    var ignores: String = SyncFolder.defaultIgnores
-
-    /// 새 폴더의 예외 목록 기본값: 맥이 저절로 만드는 파일
-    static let defaultIgnores = """
-    // 맥이 저절로 만드는 파일
-    (?d).DS_Store
-    (?d)._*
-    (?d).Spotlight-V100
-    (?d).Trashes
-    (?d).fseventsd
-    (?d).TemporaryItems
-    """
-
-    init(id: String, name: String, ignores: String = SyncFolder.defaultIgnores) {
-        self.id = id
-        self.name = name
-        self.ignores = ignores
-    }
-
-    // 예외 목록이 없던 옛 캐시도 읽히게
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        ignores = try c.decodeIfPresent(String.self, forKey: .ignores) ?? ""
-    }
-}
-
 /// 이 Mac 에서만 쓰는 폴더 설정 (iCloud 에 안 올림)
 struct LocalFolderSetting: Codable, Equatable {
     var enabled = false
@@ -47,7 +14,7 @@ struct LocalFolderSetting: Codable, Equatable {
 /// 폴더 목록(iCloud CloudKit, Sync 영역 SyncFolder 기록)과 이 Mac 의 폴더 설정(UserDefaults)
 @MainActor
 final class SyncFolderStore: ObservableObject {
-    nonisolated static let recordType = "SyncFolder"
+    nonisolated static let recordType = SyncCloud.folderRecordType
     private static let cacheKey = "syncFolders"
     private static let localKey = "syncFolderLocal"
 

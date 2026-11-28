@@ -58,6 +58,8 @@ actor SyncEngine {
         var pending: [Int: CheckedContinuation<Data, Error>] = [:]
         let since = Date()
         var lastSeen = Date()
+        /// 손님 기기(아이폰): 동기화하지 않고 물어서 읽기만 (목록을 보내지 않음)
+        var isClient = false
         var pingSent: Date?
         var rtt: Int?
         init(conn: FrameConnection, peer: SyncPeer) {
@@ -255,6 +257,7 @@ actor SyncEngine {
             if let old = connected[h.keyID], old.conn !== fc { old.conn.close("새 연결로 바뀜") }
             let p = Peer(conn: fc, peer: peer)
             p.folders = Set(h.folders)
+            p.isClient = h.client == true
             connected[h.keyID] = p
             dialResults.removeValue(forKey: ObjectIdentifier(fc))?(nil)
             Task { await self.keepAlive(p) }
@@ -297,6 +300,11 @@ actor SyncEngine {
         case .rescanAsk(let folder):
             guard folders[folder] != nil, p.folders.contains(folder) else { return }
             requestScan(folder, nil)
+        case .clientAsk(let a):
+            guard p.isClient else { return }
+            fc.send(.clientReply(answerClient(a)))
+        case .clientReply:
+            break
         case .ping:
             fc.send(.pong)
         case .pong:
@@ -353,11 +361,52 @@ actor SyncEngine {
         }
     }
 
+    // MARK: 손님 기기 (아이폰 파일 앱)
+
+    /// 손님 기기가 바뀐 것을 물을 때 한 번에 보내는 수
+    static let clientChangesLimit = 2000
+
+    private func answerClient(_ a: SyncMessage.ClientAsk) -> SyncMessage.ClientReply {
+        guard let f = folders[a.folder] else {
+            return .init(id: a.id, sequence: 0, entries: [], more: false, error: "이 Mac 에서 동기화하지 않는 폴더")
+        }
+        func light(_ x: SyncFile) -> SyncFile {
+            var y = x
+            y.blocks = []
+            return y
+        }
+        switch a.kind {
+        case .list(let dir):
+            let prefix = dir.isEmpty ? "" : dir + "/"
+            let list = f.files.values.filter { x in
+                guard !x.deleted, x.name.hasPrefix(prefix), !f.isIgnored(x.name) else { return false }
+                return !x.name.dropFirst(prefix.count).contains("/")
+            }
+            // 폴더가 목록에 없으면(지워짐 · 처음부터 없음) 알 수 있게
+            if !dir.isEmpty, f.files[dir].map({ $0.deleted || $0.kind != .directory }) ?? true {
+                return .init(id: a.id, sequence: f.sequence, entries: [], more: false, error: "없는 폴더")
+            }
+            return .init(id: a.id, sequence: f.sequence, entries: list.map(light), more: false, error: nil)
+        case .item(let name):
+            guard let x = f.files[name], !x.deleted, !f.isIgnored(name) else {
+                return .init(id: a.id, sequence: f.sequence, entries: [], more: false, error: "없는 항목")
+            }
+            return .init(id: a.id, sequence: f.sequence, entries: [x], more: false, error: nil)
+        case .changes(let since):
+            let all = f.files.values.filter { $0.sequence > since && !f.isIgnored($0.name) }.sorted { $0.sequence < $1.sequence }
+            let part = all.prefix(Self.clientChangesLimit)
+            let more = all.count > part.count
+            return .init(id: a.id, sequence: more ? (part.last?.sequence ?? since) : f.sequence,
+                         entries: part.map(light), more: more, error: nil)
+        }
+    }
+
     // MARK: 블록 주기
 
     private func serve(_ r: SyncMessage.Request, to p: Peer) {
         func fail(_ e: String) { p.conn.send(.response(.init(id: r.id, data: nil, error: e))) }
-        guard p.folders.contains(r.folder), let f = folders[r.folder] else { return fail("이 폴더를 더는 동기화하지 않음") }
+        // 손님 기기(아이폰)는 이 Mac 이 동기화하는 폴더면 읽을 수 있다 (같은 iCloud 계정 · 믿는 키)
+        guard p.folders.contains(r.folder) || p.isClient, let f = folders[r.folder] else { return fail("이 폴더를 더는 동기화하지 않음") }
         guard let file = f.files[r.name], !file.deleted, file.kind == .file else { return fail("없는 파일") }
         guard let h = try? FileHandle(forReadingFrom: f.url(of: r.name)) else { return fail("열 수 없음") }
         defer { try? h.close() }

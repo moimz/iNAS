@@ -1,6 +1,7 @@
 import AMSMB2
 import FileProvider
 import SwiftUI
+import UIKit
 
 /// iNAS 아이폰·아이패드 앱: NAS 서버를 등록하면 서버마다 파일 앱 "위치"가 하나씩 생긴다.
 /// 실제 파일 탐색·내려받기·올리기는 파일 앱 안에서 파일 제공 확장(iNASFileProvider)이 한다.
@@ -25,6 +26,11 @@ struct ServerListView: View {
     @State private var downloadedSize: Int64?
     /// 받아 둔 파일을 비우는 중
     @State private var evicting = false
+    /// Mac 동기화 폴더 (iCloud 기록 캐시) · 파일 앱에 보이기로 켠 것
+    @State private var syncFolders = SyncCache.folders
+    @State private var syncDevices = SyncCache.devices
+    @State private var shownFolders = SyncCache.shownFolders
+    @State private var syncError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     private func serverName(_ id: String) -> String {
@@ -49,6 +55,24 @@ struct ServerListView: View {
                     Text("서버")
                 } footer: {
                     Text("파일 앱 › 둘러보기 › 위치에 서버마다 하나씩 나타납니다. 왼쪽으로 밀면 서버를 지울 수 있습니다.")
+                }
+
+                Section {
+                    if syncFolders.isEmpty {
+                        Text(syncError ?? "Mac 의 iNAS 에서 만든 동기화 폴더가 여기에 보입니다.").foregroundStyle(.secondary)
+                    }
+                    ForEach(syncFolders) { folder in
+                        Toggle(isOn: shownBinding(folder)) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(folder.name)
+                                Text(macText(folder)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Mac 동기화 폴더")
+                } footer: {
+                    Text("켠 폴더는 파일 앱 › 둘러보기 › 위치에 나타나며 읽기만 할 수 있습니다. 그 폴더를 동기화하는 Mac 중 켜져 있는 한 대에서 열 때마다 받아 옵니다." + (syncError.map { "\n\($0)" } ?? ""))
                 }
 
                 Section {
@@ -125,11 +149,13 @@ struct ServerListView: View {
             }
             .task {
                 await syncDomains()
+                await refreshSync()
                 cacheSize = ThumbnailCache.size()
                 await refreshDownloaded()
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
+                Task { await refreshSync() }
                 cacheSize = ThumbnailCache.size()
                 failures = ThumbnailFailures.all()
                 Task { await refreshDownloaded() }
@@ -198,13 +224,84 @@ struct ServerListView: View {
         await Self.reregister(servers, once: "noTrash")
         let ids = Set(servers.map(\.id))
         let domains = (try? await NSFileProviderManager.domains()) ?? []
-        for domain in domains where !ids.contains(domain.identifier.rawValue) {
+        // Mac 동기화 폴더 위치("sync.…")는 syncFolderDomains 가 맡는다
+        for domain in domains where !ids.contains(domain.identifier.rawValue) && SyncCache.folderID(ofDomain: domain.identifier.rawValue) == nil {
             try? await NSFileProviderManager.remove(domain)
         }
         let registered = Set(domains.map(\.identifier.rawValue))
         for server in servers where !registered.contains(server.id) {
             try? await NSFileProviderManager.add(server.domain)
         }
+    }
+
+    // MARK: Mac 동기화 폴더
+
+    /// iCloud 에 이 기기를 올리고(Mac 이 이 기기 키를 믿게) 기기 · 폴더 기록을 새로 받은 뒤 파일 앱 위치를 맞춘다
+    private func refreshSync() async {
+        do {
+            try await SyncCloudFetch.saveMe(name: UIDevice.current.name, model: UIDevice.current.model,
+                                            modelID: Self.modelID, os: "iOS \(UIDevice.current.systemVersion)",
+                                            appVersion: Self.versionText.replacingOccurrences(of: "버전 ", with: ""))
+            let fresh = try await SyncCloudFetch.refresh()
+            syncFolders = fresh.folders
+            syncDevices = fresh.devices
+            syncError = nil
+        } catch {
+            syncError = "iCloud 오류: \(error.localizedDescription)"
+        }
+        // 지워진 폴더는 켬 목록에서도 뺀다
+        let ids = Set(syncFolders.map(\.id))
+        if !shownFolders.isSubset(of: ids), syncError == nil {
+            shownFolders = shownFolders.intersection(ids)
+            SyncCache.shownFolders = shownFolders
+        }
+        await syncFolderDomains()
+    }
+
+    /// 켠 폴더만 파일 앱 위치로 (이름이 바뀌면 다시 등록)
+    private func syncFolderDomains() async {
+        let domains = (try? await NSFileProviderManager.domains()) ?? []
+        let want = Dictionary(uniqueKeysWithValues: syncFolders.filter { shownFolders.contains($0.id) }.map { (SyncCache.domainPrefix + $0.id, $0) })
+        for d in domains where SyncCache.folderID(ofDomain: d.identifier.rawValue) != nil {
+            let id = d.identifier.rawValue
+            if let f = want[id], f.name == d.displayName { continue }
+            // 지운 폴더 위치는 iCloud 오류로 목록을 못 받았을 때는 그대로 둔다
+            if want[id] == nil, syncError != nil, shownFolders.contains(String(id.dropFirst(SyncCache.domainPrefix.count))) { continue }
+            try? await NSFileProviderManager.remove(d)
+        }
+        let now = Set(((try? await NSFileProviderManager.domains()) ?? []).map(\.identifier.rawValue))
+        for (id, f) in want where !now.contains(id) {
+            do { try await NSFileProviderManager.add(SyncCache.domain(for: f)) } catch {
+                message = "「\(f.name)」 위치를 등록하지 못했습니다: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func shownBinding(_ folder: SyncFolder) -> Binding<Bool> {
+        Binding(
+            get: { shownFolders.contains(folder.id) },
+            set: { on in
+                if on { shownFolders.insert(folder.id) } else { shownFolders.remove(folder.id) }
+                SyncCache.shownFolders = shownFolders
+                Task { await syncFolderDomains() }
+            }
+        )
+    }
+
+    /// 이 폴더를 줄 수 있는 Mac (켜져 있고 이 폴더를 동기화하는 것)
+    private func macText(_ folder: SyncFolder) -> String {
+        let macs = syncDevices.filter { !$0.isClient && $0.folders[folder.id] != nil }
+        if macs.isEmpty { return "이 폴더를 동기화하는 Mac 이 없음" }
+        let on = macs.filter { Date().timeIntervalSince($0.updatedAt) < SyncCloud.staleAfter }
+        if on.isEmpty { return "켜진 Mac 없음 · " + macs.map(\.name).joined(separator: ", ") }
+        return on.map { d in d.name + (d.folders[folder.id]?.needItems == 0 ? " · 동기화 완료" : " · 동기화 중") }.joined(separator: ", ")
+    }
+
+    /// "iPhone18,3"
+    private static var modelID: String {
+        var u = utsname()
+        uname(&u)
+        return withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     /// 파일 앱 이름을 NFD 로 바꾼 뒤 한 번 (2026-11-25): 이미 디스크에 NFC 이름으로 받아 둔 파일·폴더가 남지 않게

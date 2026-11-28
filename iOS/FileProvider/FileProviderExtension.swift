@@ -14,12 +14,16 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     let domain: NSFileProviderDomain
     let snapshots: FolderSnapshots
     let smb: SMBConnections
+    /// Mac 동기화 폴더 위치("sync.<폴더 고유값>")면 이것이 모두 맡는다 (읽기만, SyncFolderProvider.swift)
+    let sync: SyncFolderProvider?
 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
         smb = SMBConnections(serverID: domain.identifier.rawValue)
         snapshots = FolderSnapshots(domainID: domain.identifier.rawValue)
+        sync = SyncCache.folderID(ofDomain: domain.identifier.rawValue).map { SyncFolderProvider(domain: domain, folderID: $0) }
         super.init()
+        guard sync == nil else { return }
         ThumbnailRecovery.start(domain: domain.identifier.rawValue)
         Task { [weak self] in
             await self?.removeLegacyLockItems()
@@ -71,6 +75,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     func item(for identifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest,
               completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
+        if let sync { return sync.item(for: identifier, completionHandler: completionHandler) }
         if identifier == .rootContainer {
             completionHandler(NASItem.root(name: domain.displayName), nil)
             return Progress()
@@ -101,6 +106,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier, version requestedVersion: NSFileProviderItemVersion?,
                        request: NSFileProviderRequest,
                        completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void) -> Progress {
+        if let sync { return sync.fetchContents(for: itemIdentifier, completionHandler: completionHandler) }
         let progress = Progress(totalUnitCount: 1)
         let (share, path) = ItemPath.split(itemIdentifier.rawValue)
         let url = temporaryFileURL()
@@ -133,6 +139,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
+        if sync != nil {
+            completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
+            return Progress()
+        }
         let progress = Progress(totalUnitCount: 1)
         let parent = itemTemplate.parentItemIdentifier
         guard parent != .rootContainer else {
@@ -168,6 +178,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     changedFields: NSFileProviderItemFields, contents newContents: URL?,
                     options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
+        if let sync { return sync.modifyItem(item, changedFields: changedFields, completionHandler: completionHandler) }
         let progress = Progress(totalUnitCount: 1)
         let oldID = item.itemIdentifier.rawValue
         // 파일 앱이 고치는 마지막 사용 시각·태그 같은 정보는 NAS 에 둘 곳이 없으니 그냥 받는다.
@@ -230,6 +241,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
+        if sync != nil {
+            completionHandler(CocoaError(.fileWriteNoPermission))
+            return Progress()
+        }
         let (share, path) = ItemPath.split(identifier.rawValue)
         Task {
             do {
@@ -244,6 +259,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
+        if let sync { return try sync.enumerator(for: containerItemIdentifier) }
         if containerItemIdentifier == .trashContainer || ItemPath.isLegacyMarked(containerItemIdentifier.rawValue) {
             throw NSFileProviderError(.noSuchItem)
         }
@@ -684,6 +700,12 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
     func fetchThumbnails(for itemIdentifiers: [NSFileProviderItemIdentifier], requestedSize size: CGSize,
                          perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
                          completionHandler: @escaping (Error?) -> Void) -> Progress {
+        // 동기화 폴더는 아직 썸네일을 만들지 않는다 (파일 앱 기본 아이콘)
+        if sync != nil {
+            for id in itemIdentifiers { perThumbnailCompletionHandler(id, nil, nil) }
+            completionHandler(nil)
+            return Progress()
+        }
         let progress = Progress(totalUnitCount: Int64(itemIdentifiers.count))
         let finish = Once()
         // 파일 앱이 기다리다 그만두면 바로 답하되, 만들던 것은 끝까지 만들어 캐시에 둔다 → 다음에 볼 때 바로 나옴
