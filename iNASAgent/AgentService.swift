@@ -407,7 +407,8 @@ final class AgentService: NSObject {
               onDisk != Self.runningBuild
         else { return }
         Log.app.info("앱이 빌드 \(onDisk, privacy: .public) 로 바뀌어 에이전트를 다시 띄웁니다.")
-        exit(0)
+        // 0 이 아닌 값으로 끝내야 launchd 가 다시 띄운다 (KeepAlive SuccessfulExit=false)
+        exit(EX_TEMPFAIL)
     }
 
     // MARK: XPC
@@ -430,7 +431,7 @@ final class AgentService: NSObject {
 
     fileprivate func restartForNewApp() {
         Log.app.info("앱이 새 버전이라 에이전트를 다시 띄웁니다.")
-        exit(0)
+        exit(EX_TEMPFAIL)
     }
 }
 

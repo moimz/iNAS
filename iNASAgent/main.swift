@@ -11,6 +11,13 @@ if let label = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"], label !=
     exit(0)
 }
 
+// 설정 > 일반 > 로그인 시 실행이 꺼져 있고 이 로그인 세션에서 앱을 연 적이 없으면 바로 끝낸다.
+// 성공(0)으로 끝나면 launchd 가 다시 띄우지 않고(KeepAlive SuccessfulExit=false), 앱을 열면 MachService 로 다시 뜬다
+if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == AgentXPC.machServiceName, !LaunchAtLogin.agentShouldRun {
+    Log.app.info("로그인 시 실행이 꺼져 있어 에이전트를 띄우지 않습니다 (앱을 열면 뜸)")
+    exit(0)
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 MainActor.assumeIsolated {

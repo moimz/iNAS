@@ -37,16 +37,15 @@ private struct GeneralSettingsPage: View {
     }
 }
 
-/// 설정 > 일반 > 로그인할 때 실행: 메뉴 막대 에이전트(동기화 · 자동 연결)를 launchd 로그인 항목으로 띄우는지
+/// 설정 > 일반 > 로그인 시 실행 (LaunchAtLogin): 다음 로그인부터 에이전트를 띄울지. 지금 떠 있는 것은 그대로
 private struct LaunchAtLoginSection: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var loginItem: LoginItemController
-    @EnvironmentObject private var folders: SyncFolderStore
 
     var body: some View {
         Section {
-            Toggle("로그인할 때 iNAS 실행", isOn: Binding(
-                get: { loginItem.isOn },
+            Toggle("로그인 시 실행", isOn: Binding(
+                get: { model.launchAtLogin },
                 set: { model.setLaunchAtLogin($0) }
             ))
             if let text = loginItem.statusText {
@@ -55,16 +54,9 @@ private struct LaunchAtLoginSection: View {
                 } label: {
                     Text(text).foregroundStyle(.orange)
                 }
-            } else if !loginItem.isOn, folders.anyEnabled {
-                Text("동기화를 켠 폴더가 있지만 실행이 꺼져 있어 이 Mac 의 동기화가 멈춰 있습니다.").foregroundStyle(.orange)
             }
-            if let error = loginItem.lastError {
-                Text(error).foregroundStyle(.red)
-            }
-        } header: {
-            Text("시작")
         } footer: {
-            Text("메뉴 막대의 iNAS 가 로그인할 때 떠서 폴더 동기화와 NAS 자동 연결을 합니다(창은 열지 않음). 끄면 지금 떠 있는 것도 내려가 동기화와 자동 연결이 멈춥니다. 시스템 설정 › 일반 › 로그인 항목 및 확장 프로그램에도 같은 항목이 있습니다.")
+            Text("로그인 시 폴더 동기화를 시작하고, 시작 시 자동 연결이 켜진 서버에 연결합니다. 끄면 다음 로그인부터는 iNAS 를 열 때 시작합니다.")
         }
     }
 }

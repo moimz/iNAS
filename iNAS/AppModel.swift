@@ -20,25 +20,17 @@ final class AppModel: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
 
-    /// 설정 > 일반 > "로그인할 때 실행" 을 사용자가 끔. 그동안은 동기화 폴더 · 자동 연결 때문에 저절로 다시 등록하지 않는다
-    /// (서버 탭의 자동 연결 토글을 직접 켜면 풀림)
-    @Published private(set) var agentOffByUser = Prefs.defaults.bool(forKey: AppModel.agentOffKey)
-    private static let agentOffKey = "agentOffByUser"
+    /// 설정 > 일반 > 로그인 시 실행 (LaunchAtLogin 참고). 끄거나 켜도 지금 떠 있는 에이전트는 그대로, 다음 로그인부터
+    @Published private(set) var launchAtLogin = LaunchAtLogin.isOn
 
-    /// 로그인할 때 에이전트(동기화 · 자동 연결)를 띄울지. 끄면 launchd 가 지금 떠 있는 에이전트도 내린다
     func setLaunchAtLogin(_ on: Bool) {
-        agentOffByUser = !on
-        Prefs.defaults.set(!on, forKey: Self.agentOffKey)
-        loginItem.setOn(on)
-        if on {
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                agent.connect()
-            }
-        }
+        LaunchAtLogin.isOn = on
+        launchAtLogin = on
     }
 
     init() {
+        // 이 로그인 세션에서는 앱을 열었으니 에이전트가 돌아도 된다 (로그인 시 실행이 꺼져 있어도). 에이전트에 붙기 전에
+        LaunchAtLogin.allowThisSession()
         refreshMountState()
         syncAutoConnectWithLoginItem()
         agent.connect()
@@ -75,7 +67,7 @@ final class AppModel: ObservableObject {
     }
 
     private func syncFoldersChanged() {
-        if folders.anyEnabled, !loginItem.isOn, !agentOffByUser { setAutoConnect() }
+        if folders.anyEnabled, !loginItem.isOn { setAutoConnect() }
         agent.syncCommand(.reloadFolders)
     }
 
@@ -96,7 +88,7 @@ final class AppModel: ObservableObject {
             checkingAgent = false
             guard !agent.isConnected else { return }
             let want = store.autoMountAtLogin || store.autoRemount || folders.anyEnabled
-            guard want, !agentOffByUser, LoginItemController.isDeveloperIDSigned() else { return }
+            guard want, LoginItemController.isDeveloperIDSigned() else { return }
             loginItem.refresh()
             if loginItem.status == .enabled {
                 Log.app.info("에이전트와 이야기가 안 돼 다시 띄움 (launchctl kickstart)")
@@ -147,12 +139,6 @@ final class AppModel: ObservableObject {
     func setAutoConnect(atLogin: Bool? = nil, remount: Bool? = nil) {
         if let atLogin { store.autoMountAtLogin = atLogin }
         if let remount { store.autoRemount = remount }
-        if agentOffByUser {
-            // 사용자가 로그인할 때 실행을 껐으면, 자동 연결을 직접 켤 때만 다시 켠다
-            guard atLogin == true || remount == true else { return }
-            agentOffByUser = false
-            Prefs.defaults.set(false, forKey: Self.agentOffKey)
-        }
         // 폴더 동기화를 켠 폴더가 있으면 에이전트는 늘 떠 있어야 한다
         let want = store.autoMountAtLogin || store.autoRemount || folders.anyEnabled
         if want != loginItem.isOn {
@@ -162,8 +148,7 @@ final class AppModel: ObservableObject {
 
     /// 로그인 항목이 등록되지 않았으면(처음 · 시스템 설정에서 끔) 두 토글도 꺼진 것으로 보여 준다.
     private func syncAutoConnectWithLoginItem() {
-        // 일반 탭에서 직접 끈 것이면 자동 연결 설정은 그대로 둔다 (다시 켜면 그대로 돌아오게)
-        guard loginItem.status == .notRegistered, !agentOffByUser else { return }
+        guard loginItem.status == .notRegistered else { return }
         if store.autoMountAtLogin { store.autoMountAtLogin = false }
         if store.autoRemount { store.autoRemount = false }
     }
