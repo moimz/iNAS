@@ -56,7 +56,7 @@ private struct LaunchAtLoginSection: View {
                 }
             }
         } footer: {
-            Text("로그인 시 폴더 동기화를 시작하고, 시작 시 자동 연결이 켜진 서버에 연결합니다. 끄면 다음 로그인부터는 iNAS 를 열 때 시작합니다.")
+            Text("로그인 시 폴더 동기화를 시작하고, 앱 시작 시 자동 연결이 켜진 서버에 연결합니다.")
         }
     }
 }
@@ -97,7 +97,7 @@ private struct ServerSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Toggle("시작 시 자동 연결", isOn: Binding(
+                Toggle("앱 시작 시 자동 연결", isOn: Binding(
                     get: { store.autoMountAtLogin },
                     set: { model.setAutoConnect(atLogin: $0) }
                 ))
@@ -126,8 +126,6 @@ private struct ServerSettingsPage: View {
                 }
             } header: {
                 Text("자동 연결")
-            } footer: {
-                Text("시작 시: 로그인할 때 고른 공유를 연결합니다. 연결 해제 시: 잠자기에서 깨어날 때나 네트워크가 바뀔 때 빠진 공유를 다시 연결하고, 서버가 끊기면 돌아올 때까지 1분마다 다시 시도합니다. 직접 꺼낸 공유는 다음 깨어남까지 그대로 둡니다.")
             }
         }
         .formStyle(.grouped)

@@ -324,7 +324,7 @@ final class AgentService: NSObject {
     private func finishMount(results: [ServerResult], failure: String?, trigger: Trigger) {
         status.isRemounting = false
         refreshMounts()
-        let what = trigger == .start ? "시작 시 자동 연결" : trigger == .manual ? "지금 연결" : "자동 다시 연결"
+        let what = trigger == .start ? "앱 시작 시 자동 연결" : trigger == .manual ? "지금 연결" : "자동 다시 연결"
         if let failure { record(.warn, "\(what) 실패: \(failure)") }
         for result in results {
             switch result.state {
