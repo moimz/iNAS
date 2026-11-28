@@ -318,8 +318,12 @@ final class SyncItem: NSObject, NSFileProviderItem {
         contentModificationDate = f.modifiedDate
         // 버전: 내용 = 버전 벡터(JSON — 고칠 때 Mac 에 "이 버전을 고쳤다" 로 돌려 보낸다), 정보 = 거기에 수정 시각 · 크기
         let content = (try? JSONEncoder().encode(f.version)) ?? Data()
-        itemVersion = NSFileProviderItemVersion(contentVersion: content, metadataVersion: content + Data("|\(f.modified)|\(f.size)".utf8))
+        itemVersion = NSFileProviderItemVersion(contentVersion: content, metadataVersion: content + Data("|\(f.modified)|\(f.size)|\(Self.shape)".utf8))
     }
+
+    /// 항목 모양(권한 등)을 바꾸면 올린다. 정보 버전이 같으면 파일 앱은 다시 봐도 옛 권한을 그대로 둔다 (127 에서 겪음:
+    /// "다운로드 항목 제거" 권한을 넣었는데 폴더에 잠금 표시가 남음). 폴더 기준점(folderAnchor)도 같이 올려 다시 읽게 한다
+    static let shape = 2
 
     /// 파일 앱이 돌려준 버전에서 버전 벡터 (예전 빌드의 해시 버전이면 nil → Mac 이 충돌 사본으로 받는다)
     static func vector(of v: NSFileProviderItemVersion) -> SyncVector? {
@@ -440,7 +444,8 @@ final class SyncEnumerator: NSObject, NSFileProviderEnumerator {
         }
     }
 
-    private static let folderAnchor = NSFileProviderSyncAnchor(Data("sync-folder-1".utf8))
+    /// 항목 모양이 바뀌면 이 값도 바뀌어, 파일 앱이 들고 있던 폴더 기준점이 만료 → 폴더를 다시 읽는다
+    private static let folderAnchor = NSFileProviderSyncAnchor(Data("sync-folder-\(SyncItem.shape)".utf8))
 
     private static func anchor(_ device: String, _ seq: Int64) -> NSFileProviderSyncAnchor {
         NSFileProviderSyncAnchor(Data("\(device)|\(seq)".utf8))
