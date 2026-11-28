@@ -1,9 +1,8 @@
-import CryptoKit
 import FileProvider
 import Foundation
 import UniformTypeIdentifiers
 
-/// Mac 동기화 폴더 하나 = 파일 앱 위치 하나 (도메인 "sync.<폴더 고유값>"). 읽기만.
+/// Mac 동기화 폴더 하나 = 파일 앱 위치 하나 (도메인 "sync.<폴더 고유값>").
 /// 켜져 있는 Mac 하나에 붙어(SyncClient) 폴더를 열 때 그 폴더 목록만, 파일을 열 때 그 파일 블록만 받는다.
 /// 항목 식별자 = 폴더 기준 경로(NFC, "a/b.txt"), 맨 위 = rootContainer.
 final class SyncFolderProvider {
@@ -90,14 +89,125 @@ final class SyncFolderProvider {
         return progress
     }
 
-    /// 읽기만: 파일 앱이 고치는 마지막 사용 시각 · 태그 같은 것은 받아 주고, 내용 · 이름 · 자리는 거절
-    func modifyItem(_ item: NSFileProviderItem, changedFields: NSFileProviderItemFields,
+    /// 새로 만들기: 폴더면 mkdir, 파일이면 내용을 조각으로 올린다 (새 파일이라 base 없음 — 그사이 같은 이름이 생겼으면 충돌 사본)
+    func createItem(basedOn template: NSFileProviderItem, contents url: URL?, options: NSFileProviderCreateItemOptions,
+                    completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
+        let progress = Progress(totalUnitCount: 1)
+        let parent = Self.path(of: template.parentItemIdentifier)
+        let leaf = template.filename.precomposedStringWithCanonicalMapping
+        let name = parent.isEmpty ? leaf : parent + "/" + leaf
+        let folder = folderID
+        let isFolder = template.contentType?.conforms(to: .folder) ?? false
+        Task { [session] in
+            do {
+                // 위치를 다시 들일 때(이미 있을 수 있음) Mac 에 있으면 올리지 않고 그것으로 답한다
+                if options.contains(.mayAlreadyExist), let have = try? await session.ask(folder, .item(name)).entries.first, let item = SyncItem(have) {
+                    completionHandler(item, [], false, nil)
+                    return
+                }
+                let r: SyncMessage.ClientReply
+                if isFolder {
+                    r = try await session.ask(folder, .mkdir(name))
+                } else if let url {
+                    r = try await Self.upload(url, as: name, base: nil, session: session, folder: folder, progress: progress,
+                                              modified: template.contentModificationDate ?? nil)
+                } else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                guard let f = r.entries.first, let item = SyncItem(f) else { throw NSFileProviderError(.noSuchItem) }
+                completionHandler(item, [], false, nil)
+            } catch {
+                completionHandler(nil, [], false, progress.isCancelled ? CocoaError(.userCancelled) : SyncSession.mapped(error))
+            }
+        }
+        return progress
+    }
+
+    /// 고치기: 이름 · 자리가 바뀌면 옮기고, 내용이 바뀌면 올린다. 그사이 Mac 쪽이 바뀌었으면 Mac 이 이 기기 것을
+    /// 충돌 사본으로 남기므로, 원본은 Mac 의 지금 것으로 답하고 다시 받게 한다. 그 밖의 정보(마지막 사용 시각 · 태그)는 받아만 준다
+    func modifyItem(_ item: NSFileProviderItem, baseVersion: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
+                    contents newContents: URL?,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         if changedFields.isDisjoint(with: [.filename, .parentItemIdentifier, .contents]) {
             return self.item(for: item.itemIdentifier) { found, _ in completionHandler(found ?? item, [], false, nil) }
         }
-        completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
+        let progress = Progress(totalUnitCount: 1)
+        let folder = folderID
+        let old = Self.path(of: item.itemIdentifier)
+        let parent = Self.path(of: item.parentItemIdentifier)
+        let leaf = item.filename.precomposedStringWithCanonicalMapping
+        let new = parent.isEmpty ? leaf : parent + "/" + leaf
+        var base = SyncItem.vector(of: baseVersion)
+        Task { [session] in
+            do {
+                var name = old
+                var result: SyncFile?
+                if changedFields.contains(.filename) || changedFields.contains(.parentItemIdentifier), new != old {
+                    let r = try await session.ask(folder, .move(old, new, base))
+                    name = new
+                    result = r.entries.first
+                    base = result?.version ?? base
+                }
+                if changedFields.contains(.contents), let newContents {
+                    let r = try await Self.upload(newContents, as: name, base: base, session: session, folder: folder, progress: progress,
+                                                  modified: item.contentModificationDate ?? nil)
+                    if r.conflict == true {
+                        // 내 것은 사본으로 남았다 → 원본은 Mac 것으로 다시 받게
+                        let cur = try await session.ask(folder, .item(name)).entries.first
+                        guard let cur, let original = SyncItem(cur) else { throw NSFileProviderError(.noSuchItem) }
+                        completionHandler(original, [], true, nil)
+                        return
+                    }
+                    result = r.entries.first
+                }
+                guard let f = result, let out = SyncItem(f) else { throw NSFileProviderError(.noSuchItem) }
+                completionHandler(out, [], false, nil)
+            } catch {
+                completionHandler(nil, [], false, progress.isCancelled ? CocoaError(.userCancelled) : SyncSession.mapped(error))
+            }
+        }
+        return progress
+    }
+
+    /// 지우기: Mac 이 자기 휴지통으로 옮긴다(다른 Mac 에는 지움으로 퍼짐). 그사이 고쳐졌으면 거절 → 파일 앱이 되살린다
+    func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion: NSFileProviderItemVersion,
+                    completionHandler: @escaping (Error?) -> Void) -> Progress {
+        let folder = folderID
+        let name = Self.path(of: identifier)
+        let base = SyncItem.vector(of: baseVersion)
+        Task { [session] in
+            do {
+                _ = try await session.ask(folder, .remove(name, base))
+                completionHandler(nil)
+            } catch let e as SyncClient.ClientError where !e.unreachable {
+                completionHandler(e.message.contains("바뀌") ? NSFileProviderError(.deletionRejected) : SyncSession.mapped(e))
+            } catch {
+                completionHandler(SyncSession.mapped(error))
+            }
+        }
         return Progress()
+    }
+
+    /// 파일 내용을 4MB 조각으로 올린다 (마지막 조각의 답이 결과)
+    private static func upload(_ url: URL, as name: String, base: SyncVector?, session: SyncSession, folder: String,
+                               progress: Progress, modified: Date?) async throws -> SyncMessage.ClientReply {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        progress.totalUnitCount = max(size, 1)
+        let upload = UUID().uuidString
+        let when = Int64((modified ?? Date()).timeIntervalSince1970 * 1e9)
+        var offset: Int64 = 0
+        while true {
+            if progress.isCancelled { throw CocoaError(.userCancelled) }
+            let data = try h.read(upToCount: 4 << 20) ?? Data()
+            let final = offset + Int64(data.count) >= size || data.isEmpty
+            let r = try await session.ask(folder, .put(.init(name: name, upload: upload, offset: offset, data: data, final: final,
+                                                             base: base, modified: when)))
+            offset += Int64(data.count)
+            progress.completedUnitCount = offset
+            if final { return r }
+        }
     }
 
     func enumerator(for container: NSFileProviderItemIdentifier) throws -> NSFileProviderEnumerator {
@@ -198,19 +308,21 @@ final class SyncItem: NSObject, NSFileProviderItem {
         if f.kind == .directory {
             contentType = .folder
             documentSize = nil
-            capabilities = [.allowsReading, .allowsContentEnumerating]
+            capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         } else {
             contentType = UTType(filenameExtension: (f.name as NSString).pathExtension) ?? .data
             documentSize = NSNumber(value: f.size)
-            capabilities = [.allowsReading]
+            capabilities = [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         }
         contentModificationDate = f.modifiedDate
-        // 버전: 내용은 버전 벡터 + 블록 해시, 정보는 거기에 수정 시각 · 크기
-        var h = SHA256()
-        for c in f.version.counters { h.update(data: Data("\(c.id):\(c.value);".utf8)) }
-        if let b = f.blocksHash { h.update(data: b) }
-        let content = Data(h.finalize().prefix(16))
-        itemVersion = NSFileProviderItemVersion(contentVersion: content, metadataVersion: content + Data("\(f.modified)|\(f.size)".utf8))
+        // 버전: 내용 = 버전 벡터(JSON — 고칠 때 Mac 에 "이 버전을 고쳤다" 로 돌려 보낸다), 정보 = 거기에 수정 시각 · 크기
+        let content = (try? JSONEncoder().encode(f.version)) ?? Data()
+        itemVersion = NSFileProviderItemVersion(contentVersion: content, metadataVersion: content + Data("|\(f.modified)|\(f.size)".utf8))
+    }
+
+    /// 파일 앱이 돌려준 버전에서 버전 벡터 (예전 빌드의 해시 버전이면 nil → Mac 이 충돌 사본으로 받는다)
+    static func vector(of v: NSFileProviderItemVersion) -> SyncVector? {
+        try? JSONDecoder().decode(SyncVector.self, from: v.contentVersion)
     }
 
     private init(root name: String) {
@@ -221,7 +333,7 @@ final class SyncItem: NSObject, NSFileProviderItem {
         documentSize = nil
         contentModificationDate = nil
         itemVersion = NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8))
-        capabilities = [.allowsReading, .allowsContentEnumerating]
+        capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
     }
 
     static func root(name: String) -> SyncItem { SyncItem(root: name) }

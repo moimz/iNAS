@@ -72,7 +72,7 @@ struct ServerListView: View {
                 } header: {
                     Text("Mac 동기화 폴더")
                 } footer: {
-                    Text("켠 폴더는 파일 앱 › 둘러보기 › 위치에 나타나며 읽기만 할 수 있습니다. 그 폴더를 동기화하는 Mac 중 켜져 있는 한 대에서 열 때마다 받아 옵니다." + (syncError.map { "\n\($0)" } ?? ""))
+                    Text("켠 폴더는 파일 앱 › 둘러보기 › 위치에 나타납니다. 그 폴더를 동기화하는 Mac 중 켜져 있는 한 대에서 열 때마다 받아 오고, 고친 것은 그 Mac 에 저장되어 다른 Mac 으로 퍼집니다. 그사이 Mac 쪽이 바뀌었으면 이 기기 것은 충돌 사본으로 남습니다." + (syncError.map { "\n\($0)" } ?? ""))
                 }
 
                 Section {
@@ -260,6 +260,13 @@ struct ServerListView: View {
 
     /// 켠 폴더만 파일 앱 위치로 (이름이 바뀌면 다시 등록)
     private func syncFolderDomains() async {
+        // 빌드 126: 항목 버전을 해시 → 버전 벡터로 바꿈. 125 때 본 항목은 옛 버전이라 고치면 충돌 사본이 되므로 한 번 다시 들인다
+        if !Shared.defaults.bool(forKey: "syncVersionVector") {
+            for d in (try? await NSFileProviderManager.domains()) ?? [] where SyncCache.folderID(ofDomain: d.identifier.rawValue) != nil {
+                try? await NSFileProviderManager.remove(d)
+            }
+            Shared.defaults.set(true, forKey: "syncVersionVector")
+        }
         let domains = (try? await NSFileProviderManager.domains()) ?? []
         let want = Dictionary(uniqueKeysWithValues: syncFolders.filter { shownFolders.contains($0.id) }.map { (SyncCache.domainPrefix + $0.id, $0) })
         for d in domains where SyncCache.folderID(ofDomain: d.identifier.rawValue) != nil {

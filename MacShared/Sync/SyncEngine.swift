@@ -302,7 +302,7 @@ actor SyncEngine {
             requestScan(folder, nil)
         case .clientAsk(let a):
             guard p.isClient else { return }
-            fc.send(.clientReply(answerClient(a)))
+            fc.send(.clientReply(answerClient(a, from: p)))
         case .clientReply:
             break
         case .ping:
@@ -366,7 +366,10 @@ actor SyncEngine {
     /// 손님 기기가 바뀐 것을 물을 때 한 번에 보내는 수
     static let clientChangesLimit = 2000
 
-    private func answerClient(_ a: SyncMessage.ClientAsk) -> SyncMessage.ClientReply {
+    /// 손님이 올리는 중인 파일 (올리기 값 → 임시 파일)
+    private var clientUploads: [String: (folder: String, name: String, temp: URL, handle: FileHandle)] = [:]
+
+    private func answerClient(_ a: SyncMessage.ClientAsk, from p: Peer) -> SyncMessage.ClientReply {
         guard let f = folders[a.folder] else {
             return .init(id: a.id, sequence: 0, entries: [], more: false, error: "이 Mac 에서 동기화하지 않는 폴더")
         }
@@ -374,6 +377,10 @@ actor SyncEngine {
             var y = x
             y.blocks = []
             return y
+        }
+        func fail(_ e: String) -> SyncMessage.ClientReply { .init(id: a.id, sequence: f.sequence, entries: [], more: false, error: e) }
+        func done(_ names: [String], conflict: Bool? = nil) -> SyncMessage.ClientReply {
+            .init(id: a.id, sequence: f.sequence, entries: names.compactMap { f.files[$0] }.map(light), more: false, error: nil, conflict: conflict)
         }
         switch a.kind {
         case .list(let dir):
@@ -398,7 +405,101 @@ actor SyncEngine {
             let more = all.count > part.count
             return .init(id: a.id, sequence: more ? (part.last?.sequence ?? since) : f.sequence,
                          entries: part.map(light), more: more, error: nil)
+        case .put(let u):
+            guard Self.safeName(u.name), !f.isIgnored(u.name) else { return fail("쓸 수 없는 이름") }
+            do {
+                return try clientPut(f, u, from: p, done: done)
+            } catch {
+                if let up = clientUploads.removeValue(forKey: u.upload) {
+                    try? up.handle.close()
+                    try? FileManager.default.removeItem(at: up.temp)
+                }
+                return fail("쓰기 실패: \(error.localizedDescription)")
+            }
+        case .mkdir(let name):
+            guard Self.safeName(name), !f.isIgnored(name) else { return fail("쓸 수 없는 이름") }
+            if let x = f.files[name], !x.deleted, x.kind != .directory { return fail("같은 이름의 파일이 있음") }
+            do {
+                try FileManager.default.createDirectory(at: f.url(of: name), withIntermediateDirectories: true)
+            } catch { return fail("폴더를 못 만듦: \(error.localizedDescription)") }
+            clientChanged(f, [name], from: p)
+            return done([name])
+        case .remove(let name, let base):
+            guard Self.safeName(name), let x = f.files[name], !x.deleted else { return done([]) }
+            // 그사이 다른 곳에서 고쳤으면 지우지 않는다 (고친 쪽이 이긴다). 폴더는 안의 것까지 손님이 본 대로라고 본다
+            if x.kind == .file, let base, x.version != base { return fail("다른 곳에서 바뀌어 지우지 않음") }
+            if f.diskDiffers(name) { return fail("이 Mac 에서 바뀌는 중이라 지우지 않음") }
+            // 되돌릴 수 있게 이 Mac 의 휴지통으로 (다른 Mac 에는 지움으로 퍼진다)
+            do { try FileManager.default.trashItem(at: f.url(of: name), resultingItemURL: nil) } catch {
+                return fail("못 지움: \(error.localizedDescription)")
+            }
+            clientChanged(f, [name], from: p)
+            return done([])
+        case .move(let from, let to, let base):
+            guard Self.safeName(from), Self.safeName(to), !f.isIgnored(to), let x = f.files[from], !x.deleted else { return fail("없는 항목") }
+            if x.kind == .file, let base, x.version != base { return fail("다른 곳에서 바뀌어 옮기지 않음") }
+            let dest = f.url(of: to)
+            // 대소문자만 바꾸는 이름은 같은 파일이라 그대로 옮긴다
+            let sameFile = from.lowercased() == to.lowercased()
+            if !sameFile, FileManager.default.fileExists(atPath: dest.path) { return fail("같은 이름이 이미 있음") }
+            do {
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: f.url(of: from), to: dest)
+            } catch { return fail("못 옮김: \(error.localizedDescription)") }
+            clientChanged(f, [from, to], from: p)
+            return done([to])
         }
+    }
+
+    /// 손님이 보낸 파일 조각을 임시 파일에 쓰고, 마지막 조각이면 제자리(또는 충돌 사본)에 둔다
+    private func clientPut(_ f: SyncFolderIndex, _ u: SyncMessage.ClientAsk.Put, from p: Peer,
+                           done: ([String], Bool?) -> SyncMessage.ClientReply) throws -> SyncMessage.ClientReply {
+        let fm = FileManager.default
+        var up = clientUploads[u.upload]
+        if up == nil || u.offset == 0 {
+            if let old = up { try? old.handle.close(); try? fm.removeItem(at: old.temp) }
+            let final = f.url(of: u.name)
+            try fm.createDirectory(at: final.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let temp = final.deletingLastPathComponent().appendingPathComponent(SyncFolderIndex.tempPrefix + final.lastPathComponent + "." + String(u.upload.prefix(8)))
+            guard fm.createFile(atPath: temp.path, contents: nil) else { throw SyncError("임시 파일을 못 만듦") }
+            up = (f.config.id, u.name, temp, try FileHandle(forWritingTo: temp))
+            clientUploads[u.upload] = up
+        }
+        guard let up else { throw SyncError("올리기 없음") }
+        try up.handle.seek(toOffset: UInt64(u.offset))
+        try up.handle.write(contentsOf: u.data)
+        guard u.final else { return done([], nil) }
+        clientUploads[u.upload] = nil
+        try up.handle.truncate(atOffset: UInt64(u.offset) + UInt64(u.data.count))
+        try up.handle.close()
+        var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)),
+                     timespec(tv_sec: Int(u.modified / 1_000_000_000), tv_nsec: Int(u.modified % 1_000_000_000))]
+        _ = utimensat(AT_FDCWD, up.temp.path, &times, 0)
+        // 충돌: 이 Mac 에서 아직 안 훑은 변경이 있거나, 손님이 본 버전과 지금 버전이 다름(새 파일인데 그사이 같은 이름이 생김 포함)
+        let live = f.files[u.name].flatMap { $0.deleted ? nil : $0 }
+        if let live, live.kind != .file {
+            try? fm.removeItem(at: up.temp)
+            throw SyncError("같은 이름의 폴더가 있음")
+        }
+        let conflict = f.diskDiffers(u.name) && fm.fileExists(atPath: f.url(of: u.name).path)
+            || live.map { u.base == nil || $0.version != u.base! } ?? false
+        let name = conflict ? SyncFolderIndex.conflictName(u.name, by: p.peer.shortID) : u.name
+        let target = f.url(of: name)
+        if !conflict, fm.fileExists(atPath: target.path) { _ = try fm.replaceItemAt(target, withItemAt: up.temp) } else {
+            try fm.moveItem(at: up.temp, to: target)
+        }
+        if conflict { log("\(f.config.name) / \(u.name) \(p.peer.name) 이 고친 것을 충돌 사본으로 남김 (그사이 바뀜)") }
+        clientChanged(f, [name], from: p)
+        return done([name], conflict ? true : nil)
+    }
+
+    /// 손님이 바꾼 자리를 바로 훑어 목록에 넣고 다른 Mac 에 알린다
+    private func clientChanged(_ f: SyncFolderIndex, _ names: [String], from p: Peer) {
+        let changed = f.scan(subpaths: names)
+        recordLocal(f, changed, origin: .peer(p.peer.keyID))
+        broadcast(f.config.id, changed)
+        updateStatus(f)
+        publish()
     }
 
     // MARK: 블록 주기

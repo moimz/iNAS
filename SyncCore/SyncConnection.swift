@@ -113,6 +113,27 @@ enum SyncMessage: Codable {
             case item(String)
             /// 이 순번 뒤로 바뀐 항목 (지운 것 포함, 블록 뺌). 많으면 나눠 보낸다(more)
             case changes(Int64)
+            /// 쓰기: 파일 내용을 조각으로 보낸다. 마지막 조각에서 Mac 이 base(고치기 전 버전, 새 파일이면 nil)와
+            /// 지금 버전을 견주어 제자리에 쓰거나, 그사이 바뀌었으면 손님 것을 충돌 사본으로 남긴다
+            case put(Put)
+            /// 새 폴더 (위 폴더도 같이)
+            case mkdir(String)
+            /// 지우기 (폴더면 통째로). base 와 지금 버전이 다르면(그사이 고쳐짐) 거절 — 고친 쪽이 이긴다 (Syncthing)
+            case remove(String, SyncVector?)
+            /// 이름 바꾸기 · 옮기기 (from, to, from 의 base)
+            case move(String, String, SyncVector?)
+        }
+
+        struct Put: Codable {
+            var name: String
+            /// 올리기 하나를 가리키는 값 (조각끼리 같음)
+            var upload: String
+            var offset: Int64
+            var data: Data
+            var final: Bool
+            var base: SyncVector?
+            /// 수정 시각 (1970 부터 나노초)
+            var modified: Int64
         }
         var id: Int
         var folder: String
@@ -127,6 +148,8 @@ enum SyncMessage: Codable {
         /// changes: 더 남음
         var more: Bool
         var error: String?
+        /// put: 그사이 Mac 쪽이 바뀌어 손님 것을 충돌 사본으로 남김 (entries = 사본, 원본은 그대로)
+        var conflict: Bool? = nil
     }
 
     case hello(Hello)

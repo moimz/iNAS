@@ -139,10 +139,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        if sync != nil {
-            completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
-            return Progress()
-        }
+        if let sync { return sync.createItem(basedOn: itemTemplate, contents: url, options: options, completionHandler: completionHandler) }
         let progress = Progress(totalUnitCount: 1)
         let parent = itemTemplate.parentItemIdentifier
         guard parent != .rootContainer else {
@@ -178,7 +175,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     changedFields: NSFileProviderItemFields, contents newContents: URL?,
                     options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        if let sync { return sync.modifyItem(item, changedFields: changedFields, completionHandler: completionHandler) }
+        if let sync {
+            return sync.modifyItem(item, baseVersion: version, changedFields: changedFields, contents: newContents, completionHandler: completionHandler)
+        }
         let progress = Progress(totalUnitCount: 1)
         let oldID = item.itemIdentifier.rawValue
         // 파일 앱이 고치는 마지막 사용 시각·태그 같은 정보는 NAS 에 둘 곳이 없으니 그냥 받는다.
@@ -241,10 +240,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
-        if sync != nil {
-            completionHandler(CocoaError(.fileWriteNoPermission))
-            return Progress()
-        }
+        if let sync { return sync.deleteItem(identifier: identifier, baseVersion: version, completionHandler: completionHandler) }
         let (share, path) = ItemPath.split(identifier.rawValue)
         Task {
             do {
