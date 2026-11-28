@@ -76,6 +76,12 @@ actor SyncEngine {
     // 폴더마다 한 번에 일 하나: 돌고 있으면 표시만 해 두고 끝나면 한 번 더
     private var running: Set<String> = []
     private var again: Set<String> = []
+    /// 받다가 "디스크가 목록과 달라 다시 훑기" 를 부탁한 때 (폴더 → 이름 → 시각).
+    /// 다시 훑어도 목록에 못 넣는 파일(읽을 수 없음 · 쓰는 중 등)은 매 바퀴 같은 부탁을 해서, 네트워크를 기다리는 곳 없이
+    /// 훑기 → 받기 → 목록 저장을 쉬지 않고 돌며 엔진이 묶였다 (맥북 CPU 100%, 끊긴 연결도 못 알아챔 — 2026-11-29, 3.1.3).
+    /// 그래서 같은 이름은 rescanBackoff 동안 다시 부탁하지 않고 그 바퀴에서는 건너뛴다
+    private var rescanAsked: [String: [String: Date]] = [:]
+    static let rescanBackoff: TimeInterval = 60
     /// 방금 다 받은 · 다 보낸 줄 (폴더마다 최대 recentLimit 개, 상세 창 맨 위)
     private var recentReceived: [String: [SyncFolderDetail.Transfer]] = [:]
     private var recentSent: [String: [SyncFolderDetail.Transfer]] = [:]
@@ -659,6 +665,9 @@ actor SyncEngine {
         repeat {
             again.remove(id)
             await work(id)
+            // 한 바퀴마다 다른 일(신호 · 끊김 감시 · 받은 메시지)에 차례를 넘긴다: 바퀴가 네트워크를 기다리지 않고 바로
+            // 이어지면 엔진이 그것만 돌아 끊긴 연결을 120초가 지나도 못 알아챘다 (2026-11-29)
+            await Task.yield()
         } while again.contains(id) && folders[id] != nil
         running.remove(id)
     }
@@ -767,6 +776,8 @@ actor SyncEngine {
     /// 파일 내용은 이만큼 같이 받는다. 작은 파일이 많을 때 파일마다 왕복 한 번씩 기다리면 바깥 인터넷(왕복 0.1초 남짓)에서
     /// 초당 몇 개밖에 못 받았다 (2026-11-29 맥북). Syncthing 도 여러 파일을 동시에 받는다
     static let parallelFiles = 8
+    /// 우선순위 낮은 파일을 받다가 다른 변경에 양보하기 전 적어도 이만큼은 받는다
+    nonisolated(unsafe) static var yieldAfter: TimeInterval = 3
 
     private func pull(_ f: SyncFolderIndex) async {
         let id = f.config.id
@@ -794,8 +805,11 @@ actor SyncEngine {
         }
         // 순서(폴더 → 파일 → 지움)는 지키고, 이어진 파일 내용 받기만 여러 개를 같이 한다
         var i = 0
+        // 받기를 시작하고 이만큼은 지나야 양보한다: 다른 Mac 이 큰 목록을 여러 묶음으로 보내는 동안(다시 붙은 직후 등)
+        // 묶음마다 받기를 멈추고 처음부터(전체 받을 것 계산 · 목록 저장) 다시 해서 엔진이 몇십 분 묶였다 (2026-11-29 맥북)
+        let started = Date()
         func yieldToNew() -> Bool {
-            guard i >= laterStart, urgent.contains(id) else { return false }
+            guard i >= laterStart, urgent.contains(id), Date().timeIntervalSince(started) >= Self.yieldAfter else { return false }
             if !run.yielded { log("\(f.config.name) 우선순위 낮은 파일을 받다가 다른 변경이 와서 그것부터 받음") }
             run.yielded = true
             return true
@@ -831,11 +845,22 @@ actor SyncEngine {
         }
         pullingNow[id] = nil
         refreshReceive(f, f.needed().filter { connected[$0.from] != nil })
-        f.save()
+        // 하나도 못 받았으면 목록이 그대로라 저장하지 않는다 (큰 폴더는 저장 한 번이 1초 넘게 걸림)
+        if run.done > 0 { f.save() }
         broadcast(id, run.unsent)
         if run.errors == 0 { status[id]?.lastError = nil }
         status[id]?.lastSync = Date()
-        if !run.rescans.isEmpty { requestScan(id, run.rescans) }
+        if !run.rescans.isEmpty {
+            // 1분 안에 이미 다시 훑기를 부탁했던 이름은 빼고 (훑어도 안 바뀌는 것이 끝없이 바퀴를 돌리지 않게)
+            let now = Date()
+            var asked = (rescanAsked[id] ?? [:]).filter { now.timeIntervalSince($0.value) < Self.rescanBackoff }
+            let fresh = Array(Set(run.rescans)).filter { asked[$0] == nil }
+            for n in fresh { asked[n] = now }
+            rescanAsked[id] = asked
+            if !fresh.isEmpty { requestScan(id, fresh) }
+            let held = Set(run.rescans).count - fresh.count
+            if held > 0 { log("\(f.config.name) 다시 훑어도 목록과 맞지 않는 \(held)개는 1분 뒤에 다시 봄") }
+        }
     }
 
     /// 받을 것 하나 (지움 · 폴더 · 링크 · 파일)
