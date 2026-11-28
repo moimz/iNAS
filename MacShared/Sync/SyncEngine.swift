@@ -87,7 +87,10 @@ actor SyncEngine {
     private var pullingNow: [String: Set<String>] = [:]
     private var sendSince: [String: [String: [String: Date]]] = [:]   // 폴더 → 기기 → 이름 → 들어온 시각
     private var sent: [String: [String: [String: Int64]]] = [:]
-    private var sendingNow: [String: [String: (String, Date)]] = [:]  // 폴더 → 기기 → (이름, 마지막 보낸 시각)
+    /// 폴더 → 기기 → 이름 → 마지막으로 블록을 보낸 시각. 받는 쪽이 여러 파일을 같이 받으므로 기기마다 여러 개
+    private var sendingNow: [String: [String: [String: Date]]] = [:]
+    /// 이만큼 블록 요청이 없으면 보내는 중이 아닌 것으로 본다
+    private static let sendingFor: TimeInterval = 3
     /// 상세 창 정보 (actor 밖에서 바로 읽는다)
     nonisolated let detail = SyncDetailBox()
     private var status: [String: SyncFolderStatus] = [:]
@@ -523,14 +526,18 @@ actor SyncEngine {
         let key = p.peer.keyID
         let total = (sent[r.folder]?[key]?[r.name] ?? 0) + Int64(data.count)
         sent[r.folder, default: [:]][key, default: [:]][r.name] = total
-        sendingNow[r.folder, default: [:]][key] = (r.name, Date())
-        // 도는 표시는 지금 보내는 파일 하나에만 (전에 보낸 줄은 끈다)
+        let now = Date()
+        var busy = (sendingNow[r.folder]?[key] ?? [:]).filter { now.timeIntervalSince($0.value) < Self.sendingFor }
+        busy[r.name] = now
+        sendingNow[r.folder, default: [:]][key] = busy
+        // 도는 표시는 지금 보내는 파일들에만 (한동안 요청이 없는 줄은 끈다). 줄 순서는 다음 상태 갱신 때 다시 맞춘다
         detail.update(r.folder) { d in
             for i in d.send.indices where d.send[i].peer == key {
                 if d.send[i].path == r.name {
                     d.send[i].done = total
-                    d.send[i].active = true
-                } else if d.send[i].active {
+                    // 마지막 블록을 보냈으면 보내는 중이 아니다
+                    d.send[i].active = total < d.send[i].total
+                } else if d.send[i].active, busy[d.send[i].path] == nil || d.send[i].done >= d.send[i].total {
                     d.send[i].active = false
                 }
             }
@@ -1087,7 +1094,9 @@ actor SyncEngine {
         s.peerFiles = peerFiles
         s.peerBytes = peerBytes
         // 상세 창 "보내기": 기기마다 따로 줄 (같은 파일도 기기가 다르면 다른 줄)
-        let all = pendingSendRows.values.flatMap { $0 }.sorted { ($0.since, $0.path, $0.peer) < ($1.since, $1.path, $1.peer) }
+        // 기기마다 정한 순서(보내는 중 먼저)를 지키며 섞는다
+        func rank(_ t: SyncFolderDetail.Transfer) -> Int { t.active ? 0 : (t.done > 0 ? 1 : 2) }
+        let all = pendingSendRows.values.flatMap { $0 }.sorted { (rank($0), $0.since, $0.path, $0.peer) < (rank($1), $1.since, $1.path, $1.peer) }
         pendingSendRows = [:]
         let sendBytes = all.reduce(Int64(0)) { $0 + $1.total }
         detail.update(id) { d in
@@ -1129,11 +1138,18 @@ actor SyncEngine {
         sendSince[id, default: [:]][peer] = since
         sent[id, default: [:]][peer] = (sent[id]?[peer] ?? [:]).filter { keep.contains($0.key) }
         sendable.sort { (since[$0.name] ?? now, $0.name) < (since[$1.name] ?? now, $1.name) }
-        pendingSendRows[peer] = sendable.map { file in
-            let active = sendingNow[id]?[peer].map { $0.0 == file.name && now.timeIntervalSince($0.1) < 3 } ?? false
-            return SyncFolderDetail.Transfer(since: since[file.name] ?? now, path: file.name, peer: peer,
-                                             done: sent[id]?[peer]?[file.name] ?? 0, total: file.size, active: active)
+        let busy = (sendingNow[id]?[peer] ?? [:]).filter { now.timeIntervalSince($0.value) < Self.sendingFor }
+        sendingNow[id, default: [:]][peer] = busy
+        let rows = sendable.map { file in
+            SyncFolderDetail.Transfer(since: since[file.name] ?? now, path: file.name, peer: peer,
+                                      done: sent[id]?[peer]?[file.name] ?? 0, total: file.size,
+                                      active: busy[file.name] != nil && (sent[id]?[peer]?[file.name] ?? 0) < file.size)
         }
+        // 내용을 다 보낸 것(저쪽이 받았다고 알리기 전)은 빼고, 보내는 중 → 보내다 만 것 → 아직 안 보낸 것 순서로.
+        // 보낼 것이 줄 수보다 많을 때 다 보낸 줄만 앞에 쌓여 있지 않게
+        let left = rows.filter { !($0.total > 0 && $0.done >= $0.total) }
+        func rank(_ t: SyncFolderDetail.Transfer) -> Int { t.active ? 0 : (t.done > 0 ? 1 : 2) }
+        pendingSendRows[peer] = left.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         return n
     }
 
