@@ -74,11 +74,12 @@ struct INASApp: App {
         .handlesExternalEvents(matching: [])
         .commandsRemoved()
 
-        // iNAS 설정 (⌘,): 일반(업데이트) · 서버(자동 연결) · 동기화(기기) · 기록(서버 · 동기화)
+        // iNAS 설정 (⌘,): 일반(로그인할 때 실행 · 업데이트) · 서버(자동 연결) · 동기화(기기) · 기록(서버 · 동기화)
         Settings {
             AppSettingsView()
                 .environmentObject(model)
                 .environmentObject(model.store)
+                .environmentObject(model.folders)
                 .environmentObject(model.loginItem)
                 .environmentObject(model.agent)
         }

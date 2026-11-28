@@ -10,7 +10,7 @@ struct AppSettingsView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("일반", systemImage: "gearshape", value: "general") {
-                GeneralSettingsPage().frame(width: Self.width, height: 260)
+                GeneralSettingsPage().frame(width: Self.width, height: 400)
             }
             Tab("서버", systemImage: "externaldrive.connected.to.line.below", value: "server") {
                 ServerSettingsPage().frame(width: Self.width, height: 300)
@@ -30,9 +30,42 @@ struct AppSettingsView: View {
 private struct GeneralSettingsPage: View {
     var body: some View {
         Form {
+            LaunchAtLoginSection()
             UpdateSection()
         }
         .formStyle(.grouped)
+    }
+}
+
+/// 설정 > 일반 > 로그인할 때 실행: 메뉴 막대 에이전트(동기화 · 자동 연결)를 launchd 로그인 항목으로 띄우는지
+private struct LaunchAtLoginSection: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var loginItem: LoginItemController
+    @EnvironmentObject private var folders: SyncFolderStore
+
+    var body: some View {
+        Section {
+            Toggle("로그인할 때 iNAS 실행", isOn: Binding(
+                get: { loginItem.isOn },
+                set: { model.setLaunchAtLogin($0) }
+            ))
+            if let text = loginItem.statusText {
+                LabeledContent {
+                    Button("시스템 설정 열기") { loginItem.openSystemSettings() }
+                } label: {
+                    Text(text).foregroundStyle(.orange)
+                }
+            } else if !loginItem.isOn, folders.anyEnabled {
+                Text("동기화를 켠 폴더가 있지만 실행이 꺼져 있어 이 Mac 의 동기화가 멈춰 있습니다.").foregroundStyle(.orange)
+            }
+            if let error = loginItem.lastError {
+                Text(error).foregroundStyle(.red)
+            }
+        } header: {
+            Text("시작")
+        } footer: {
+            Text("메뉴 막대의 iNAS 가 로그인할 때 떠서 폴더 동기화와 NAS 자동 연결을 합니다(창은 열지 않음). 끄면 지금 떠 있는 것도 내려가 동기화와 자동 연결이 멈춥니다. 시스템 설정 › 일반 › 로그인 항목 및 확장 프로그램에도 같은 항목이 있습니다.")
+        }
     }
 }
 
