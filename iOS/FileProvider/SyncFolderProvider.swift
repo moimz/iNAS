@@ -337,7 +337,8 @@ final class SyncItem: NSObject, NSFileProviderItem {
         contentType = .folder
         documentSize = nil
         contentModificationDate = nil
-        itemVersion = NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8))
+        // 맨 위도 모양 번호를 넣는다: "root" 로 고정해 두었더니 파일 앱이 맨 위(와 그 바로 아래 폴더)를 옛 권한(읽기 전용)으로 두었다 (129)
+        itemVersion = NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root-\(SyncCache.itemShape)".utf8))
         capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsEvicting]
     }
 
