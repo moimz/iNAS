@@ -76,6 +76,9 @@ actor SyncEngine {
     // 폴더마다 한 번에 일 하나: 돌고 있으면 표시만 해 두고 끝나면 한 번 더
     private var running: Set<String> = []
     private var again: Set<String> = []
+    /// 방금 다 받은 · 다 보낸 줄 (폴더마다 최대 recentLimit 개, 상세 창 맨 위)
+    private var recentReceived: [String: [SyncFolderDetail.Transfer]] = [:]
+    private var recentSent: [String: [SyncFolderDetail.Transfer]] = [:]
     /// 나중 파일을 받는 동안 다른 받을 것이 새로 생긴 폴더: 받던 것을 마치고 멈춘 뒤 그것부터 받는다
     private var urgent: Set<String> = []
     /// 변경 신호(FSEvents · 받은 뒤 등)로 훑을 곳 — 전체 재탐색보다 먼저
@@ -538,6 +541,10 @@ actor SyncEngine {
         var busy = (sendingNow[r.folder]?[key] ?? [:]).filter { now.timeIntervalSince($0.value) < Self.sendingFor }
         busy[r.name] = now
         sendingNow[r.folder, default: [:]][key] = busy
+        if total >= file.size {
+            SyncFolderDetail.pushRecent(&recentSent[r.folder, default: []], SyncFolderDetail.Transfer(
+                since: now, path: r.name, peer: key, done: file.size, total: file.size, active: false, finished: true))
+        }
         // 도는 표시는 지금 보내는 파일들에만 (한동안 요청이 없는 줄은 끈다). 줄 순서는 다음 상태 갱신 때 다시 맞춘다
         detail.update(r.folder) { d in
             for i in d.send.indices where d.send[i].peer == key {
@@ -728,7 +735,8 @@ actor SyncEngine {
         let files = needs.filter { $0.file.kind != .directory }
         let busy = pullingNow[id] ?? []
         let ordered = busy.isEmpty ? files : files.filter { busy.contains($0.file.name) } + files.filter { !busy.contains($0.file.name) }
-        let rows = ordered.prefix(SyncFolderDetail.rowLimit).map { n in
+        let recent = (recentReceived[id] ?? []).filter { !names.contains($0.path) || finished.contains($0.path) }
+        let rows = recent + ordered.prefix(SyncFolderDetail.rowLimit - recent.count).map { n in
             SyncFolderDetail.Transfer(since: since[n.file.name] ?? now, path: n.file.name, peer: n.from,
                                       done: pullDone[id]?[n.file.name] ?? 0, total: n.file.deleted ? 0 : n.file.size,
                                       active: pullingNow[id]?.contains(n.file.name) == true,
@@ -788,7 +796,7 @@ actor SyncEngine {
         var i = 0
         func yieldToNew() -> Bool {
             guard i >= laterStart, urgent.contains(id) else { return false }
-            if !run.yielded { log("\(f.config.name) 나중 파일을 받다가 다른 변경이 와서 그것부터 받음") }
+            if !run.yielded { log("\(f.config.name) 우선순위 낮은 파일을 받다가 다른 변경이 와서 그것부터 받음") }
             run.yielded = true
             return true
         }
@@ -856,6 +864,11 @@ actor SyncEngine {
             }
             run.rescans += changedNames
             run.finished.insert(g.name)
+            if g.kind != .directory {
+                SyncFolderDetail.pushRecent(&recentReceived[id, default: []], SyncFolderDetail.Transfer(
+                    since: Date(), path: g.name, peer: from, done: g.deleted ? 0 : g.size, total: g.deleted ? 0 : g.size,
+                    active: false, later: f.isLater(g.name) ? true : nil, finished: true))
+            }
             if let rec = f.files[g.name] { run.done += 1; run.unsent.append(rec) }
             if g.kind != .directory {
                 let action: SyncFolderDetail.Change.Action = g.deleted ? .deleted : ((before == nil || before!.deleted) ? .added : .modified)
@@ -1120,8 +1133,11 @@ actor SyncEngine {
         let all = pendingSendRows.values.flatMap { $0 }.sorted { (rank($0), $0.since, $0.path, $0.peer) < (rank($1), $1.since, $1.path, $1.peer) }
         pendingSendRows = [:]
         let sendBytes = all.reduce(Int64(0)) { $0 + $1.total }
+        // 줄 아이디(기기|경로)가 겹치지 않게: 다 보낸 뒤 또 바뀌어 다시 보낼 것이 된 파일은 방금 끝난 줄에서 뺀다
+        let pendingIDs = Set(all.map(\.id))
+        let recentS = (recentSent[id] ?? []).filter { !pendingIDs.contains($0.id) }
         detail.update(id) { d in
-            d.send = Array(all.prefix(SyncFolderDetail.rowLimit))
+            d.send = recentS + Array(all.prefix(SyncFolderDetail.rowLimit - recentS.count))
             d.sendCount = all.count
             d.sendBytes = sendBytes
         }

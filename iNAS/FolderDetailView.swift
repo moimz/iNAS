@@ -103,7 +103,11 @@ struct FolderDetailView: View {
                 if isMe {
                     if let d, !d.waiting { detail = d }
                 } else {
-                    unreachable = d == nil
+                    // "연결 안 됨" 은 폴더 상태와 같은 기준(그 Mac 이 이 폴더로 붙어 있나)으로만 띄운다.
+                    // 상세를 못 받은 것(에이전트와 잠깐 이야기가 안 됨 등)만으로 띄우면, 폴더 줄에는 붙어서 받는 중으로
+                    // 보이는데 이 창만 연결 안 됨으로 바뀌었다 (2026-11-29)
+                    let linked = target.peer.map { status?.peerNeed[$0] != nil } ?? false
+                    unreachable = d == nil && !linked
                     if let d, !(d.waiting && detail != nil) { detail = d }
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -266,8 +270,10 @@ private struct TransferTab: View {
                 Text(count == 0 ? empty : "\(summary) \(count.formatted())개 · \(Self.size(bytes))")
                     .foregroundStyle(count == 0 ? .secondary : .primary)
             )) {
-                if count > rows.count {
-                    Text("앞의 \(rows.count.formatted())개만 보여 줍니다").font(.caption).foregroundStyle(.secondary)
+                // 맨 위의 방금 끝난 줄은 빼고 센다
+                let shown = rows.filter { $0.finished != true }.count
+                if count > shown {
+                    Text("앞의 \(shown.formatted())개만 보여 줍니다").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Table(rows) {
@@ -278,13 +284,17 @@ private struct TransferTab: View {
                 TableColumn("파일") { r in
                     HStack(spacing: 6) {
                         if r.active { SyncStateSymbol(kind: .syncing) }
+                        // 방금 다 주고받은 줄 (맨 위 몇 개)
+                        if r.finished == true {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).imageScale(.small)
+                        }
                         // 나중에 받을 파일: 흐리게, 앞에 "나중"
                         if r.later == true {
-                            Text("나중").font(.caption2).foregroundStyle(.secondary)
+                            Text("우선순위 낮음").font(.caption2).foregroundStyle(.secondary)
                                 .padding(.horizontal, 4).background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
                         }
                         Text(r.path).lineLimit(1).truncationMode(.middle).help(r.path)
-                            .foregroundStyle(r.later == true ? .secondary : .primary)
+                            .foregroundStyle(r.later == true || r.finished == true ? .secondary : .primary)
                     }
                 }
                 TableColumn("기기") { r in

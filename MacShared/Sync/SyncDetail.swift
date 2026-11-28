@@ -41,8 +41,10 @@ struct SyncFolderDetail: Codable, Equatable {
         var total: Int64
         /// 지금 주고받는 중
         var active: Bool
-        /// 나중에 받을 파일 (흐리게). 옛 버전 Mac 의 상세에는 없음
+        /// 낮은 우선순위로 받을 파일 (흐리게). 옛 버전 Mac 의 상세에는 없음
         var later: Bool? = nil
+        /// 방금 다 주고받은 것 (목록 맨 위에 몇 개만 남겨, 무엇이 넘어갔는지 보이게)
+        var finished: Bool? = nil
         var id: String { peer + "|" + path }
     }
 
@@ -64,6 +66,15 @@ struct SyncFolderDetail: Codable, Equatable {
 
     static let changeLimit = 1000
     static let rowLimit = 500
+    /// 받기 · 보내기 목록 맨 위에 남겨 둘 방금 끝난 줄 수
+    static let recentLimit = 16
+
+    /// 방금 끝난 줄 목록에 하나 더 (같은 파일 · 기기는 새것으로, 오래된 것부터 빠짐 — 위가 오래된 것)
+    static func pushRecent(_ list: inout [Transfer], _ t: Transfer) {
+        list.removeAll { $0.path == t.path && $0.peer == t.peer }
+        list.append(t)
+        if list.count > recentLimit { list.removeFirst(list.count - recentLimit) }
+    }
 
     static func decode(_ data: Data) -> SyncFolderDetail? {
         let d = JSONDecoder()
