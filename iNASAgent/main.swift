@@ -76,7 +76,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             base.draw(in: NSRect(x: 0, y: pad, width: base.size.width, height: base.size.height))
             guard dot else { return true }
             let d: CGFloat = 6.5, ring: CGFloat = 1.5
-            let dotRect = NSRect(x: r.width - d, y: r.height - d, width: d, height: d)
+            // 점은 위 여백까지 올리지 않고 기호 윗선에 맞춘다 (여백 끝까지 올리면 떠 보였다)
+            let dotRect = NSRect(x: r.width - d, y: r.height - d - pad, width: d, height: d)
             NSGraphicsContext.current?.compositingOperation = .clear
             NSBezierPath(ovalIn: dotRect.insetBy(dx: -ring, dy: -ring)).fill()
             NSGraphicsContext.current?.compositingOperation = .sourceOver
