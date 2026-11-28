@@ -260,12 +260,13 @@ struct ServerListView: View {
 
     /// 켠 폴더만 파일 앱 위치로 (이름이 바뀌면 다시 등록)
     private func syncFolderDomains() async {
-        // 빌드 126: 항목 버전을 해시 → 버전 벡터로 바꿈. 125 때 본 항목은 옛 버전이라 고치면 충돌 사본이 되므로 한 번 다시 들인다
-        if !Shared.defaults.bool(forKey: "syncVersionVector") {
+        // 항목 모양이 바뀐 빌드마다 한 번 다시 들인다 (이미 본 항목은 옛 버전 · 권한을 들고 있어서):
+        // 126 버전 해시 → 버전 벡터(옛 버전으로 고치면 충돌 사본), 127 "다운로드 항목 제거"(.allowsEvicting)
+        if !Shared.defaults.bool(forKey: "syncItemsV127") {
             for d in (try? await NSFileProviderManager.domains()) ?? [] where SyncCache.folderID(ofDomain: d.identifier.rawValue) != nil {
                 try? await NSFileProviderManager.remove(d)
             }
-            Shared.defaults.set(true, forKey: "syncVersionVector")
+            Shared.defaults.set(true, forKey: "syncItemsV127")
         }
         let domains = (try? await NSFileProviderManager.domains()) ?? []
         let want = Dictionary(uniqueKeysWithValues: syncFolders.filter { shownFolders.contains($0.id) }.map { (SyncCache.domainPrefix + $0.id, $0) })

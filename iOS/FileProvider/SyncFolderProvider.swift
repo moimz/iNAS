@@ -308,11 +308,12 @@ final class SyncItem: NSObject, NSFileProviderItem {
         if f.kind == .directory {
             contentType = .folder
             documentSize = nil
-            capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+            capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting, .allowsEvicting]
         } else {
             contentType = UTType(filenameExtension: (f.name as NSString).pathExtension) ?? .data
             documentSize = NSNumber(value: f.size)
-            capabilities = [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+            // .allowsEvicting: 파일 앱 "다운로드 항목 제거" (없으면 "제거" = 모든 기기에서 지우기만 보임, NAS 항목과 같게)
+            capabilities = [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting, .allowsEvicting]
         }
         contentModificationDate = f.modifiedDate
         // 버전: 내용 = 버전 벡터(JSON — 고칠 때 Mac 에 "이 버전을 고쳤다" 로 돌려 보낸다), 정보 = 거기에 수정 시각 · 크기
@@ -333,7 +334,7 @@ final class SyncItem: NSObject, NSFileProviderItem {
         documentSize = nil
         contentModificationDate = nil
         itemVersion = NSFileProviderItemVersion(contentVersion: Data("root".utf8), metadataVersion: Data("root".utf8))
-        capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
+        capabilities = [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsEvicting]
     }
 
     static func root(name: String) -> SyncItem { SyncItem(root: name) }
