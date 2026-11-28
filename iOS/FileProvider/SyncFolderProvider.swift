@@ -369,18 +369,29 @@ final class SyncEnumerator: NSObject, NSFileProviderEnumerator {
         watcher?.cancel()
     }
 
+    /// 폴더를 보는 동안 10초마다(처음엔 바로) Mac 순번을 working set 이 마지막으로 넘긴 순번과 견준다.
+    /// 다르면 working set 에 신호 → 그 사이 Mac 에서 지우고 고친 것이 넘어간다.
+    /// (처음 본 순번을 기준으로만 삼았더니, 안 보는 동안 Mac 에서 지운 파일이 폴더를 열어도 남아 있었다 — 130)
     private static func watch(folderID: String, session: SyncSession, manager: NSFileProviderManager?) -> Task<Void, Never> {
         Task {
-            var last: Int64?
             while !Task.isCancelled {
                 if let r = try? await session.ask(folderID, .changes(Int64.max)) {
-                    if let l = last, l != r.sequence { try? await manager?.signalEnumerator(for: .workingSet) }
-                    last = r.sequence
+                    let device = await session.deviceID ?? ""
+                    if Self.delivered(folderID) != Self.mark(device, r.sequence) {
+                        try? await manager?.signalEnumerator(for: .workingSet)
+                    }
                 }
                 try? await Task.sleep(for: .seconds(10))
             }
         }
     }
+
+    /// working set 이 마지막으로 넘긴 곳 ("Mac 기기 아이디|순번", App Group 에 둠 — 확장이 다시 떠도 남게)
+    private static func delivered(_ folderID: String) -> String? { Shared.defaults.string(forKey: "sync.delivered.\(folderID)") }
+    private static func setDelivered(_ folderID: String, _ device: String, _ seq: Int64) {
+        Shared.defaults.set(mark(device, seq), forKey: "sync.delivered.\(folderID)")
+    }
+    private static func mark(_ device: String, _ seq: Int64) -> String { "\(device)|\(seq)" }
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         if container == .workingSet {
@@ -415,6 +426,7 @@ final class SyncEnumerator: NSObject, NSFileProviderEnumerator {
                 let device = await session.deviceID ?? ""
                 guard let (seenDevice, since) = Self.parse(anchor), seenDevice == device else {
                     // 다른 Mac 이거나 처음: 그 Mac 의 지금 순번부터 본다
+                    Self.setDelivered(folderID, device, current.sequence)
                     observer.finishEnumeratingChanges(upTo: Self.anchor(device, current.sequence), moreComing: false)
                     return
                 }
@@ -424,6 +436,7 @@ final class SyncEnumerator: NSObject, NSFileProviderEnumerator {
                 if !deletes.isEmpty { observer.didDeleteItems(withIdentifiers: deletes) }
                 if !updates.isEmpty { observer.didUpdate(updates) }
                 log.notice("동기화 폴더 바뀐 것 넘김 바뀜=\(updates.count) 지움=\(deletes.count)")
+                if !r.more { Self.setDelivered(folderID, device, r.sequence) }
                 observer.finishEnumeratingChanges(upTo: Self.anchor(device, r.sequence), moreComing: r.more)
             } catch {
                 observer.finishEnumeratingWithError(SyncSession.mapped(error))
@@ -438,7 +451,9 @@ final class SyncEnumerator: NSObject, NSFileProviderEnumerator {
         }
         Task { [session, folderID] in
             if let r = try? await session.ask(folderID, .changes(Int64.max)) {
-                completionHandler(Self.anchor(await session.deviceID ?? "", r.sequence))
+                let device = await session.deviceID ?? ""
+                Self.setDelivered(folderID, device, r.sequence)
+                completionHandler(Self.anchor(device, r.sequence))
             } else {
                 completionHandler(nil)
             }
