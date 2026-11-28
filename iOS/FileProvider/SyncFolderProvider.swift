@@ -323,7 +323,7 @@ final class SyncItem: NSObject, NSFileProviderItem {
 
     /// 항목 모양(권한 등)을 바꾸면 올린다. 정보 버전이 같으면 파일 앱은 다시 봐도 옛 권한을 그대로 둔다 (127 에서 겪음:
     /// "다운로드 항목 제거" 권한을 넣었는데 폴더에 잠금 표시가 남음). 폴더 기준점(folderAnchor)도 같이 올려 다시 읽게 한다
-    static let shape = 2
+    static var shape: Int { SyncCache.itemShape }
 
     /// 파일 앱이 돌려준 버전에서 버전 벡터 (예전 빌드의 해시 버전이면 nil → Mac 이 충돌 사본으로 받는다)
     static func vector(of v: NSFileProviderItemVersion) -> SyncVector? {

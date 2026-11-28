@@ -262,11 +262,11 @@ struct ServerListView: View {
     private func syncFolderDomains() async {
         // 항목 모양이 바뀐 빌드마다 한 번 다시 들인다 (이미 본 항목은 옛 버전 · 권한을 들고 있어서):
         // 126 버전 해시 → 버전 벡터(옛 버전으로 고치면 충돌 사본), 127 "다운로드 항목 제거"(.allowsEvicting)
-        if !Shared.defaults.bool(forKey: "syncItemsV127") {
+        if Shared.defaults.integer(forKey: "syncItemShape") != SyncCache.itemShape {
             for d in (try? await NSFileProviderManager.domains()) ?? [] where SyncCache.folderID(ofDomain: d.identifier.rawValue) != nil {
                 try? await NSFileProviderManager.remove(d)
             }
-            Shared.defaults.set(true, forKey: "syncItemsV127")
+            Shared.defaults.set(SyncCache.itemShape, forKey: "syncItemShape")
         }
         let domains = (try? await NSFileProviderManager.domains()) ?? []
         let want = Dictionary(uniqueKeysWithValues: syncFolders.filter { shownFolders.contains($0.id) }.map { (SyncCache.domainPrefix + $0.id, $0) })

@@ -90,6 +90,10 @@ enum SyncCache {
 
     static let domainPrefix = "sync."
 
+    /// 항목 모양(권한 등) 번호. 바꾸면 확장은 정보 버전 · 폴더 기준점을 바꾸고, 앱은 위치를 한 번 다시 등록한다
+    /// (파일 앱은 이미 본 폴더 목록을 오래 들고 있어서 기준점만으로는 맨 위 폴더의 옛 권한이 남았다 — 128)
+    static let itemShape = 3
+
     static func folderID(ofDomain id: String) -> String? {
         id.hasPrefix(domainPrefix) ? String(id.dropFirst(domainPrefix.count)) : nil
     }
