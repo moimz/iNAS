@@ -69,10 +69,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private static func icon(dot: Bool) -> NSImage? {
         guard let base = NSImage(systemSymbolName: "externaldrive.connected.to.line.below", accessibilityDescription: "iNAS")?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .regular)) else { return nil }
+        // 위아래는 똑같이 비운다: 점 자리로 위만 비웠더니 메뉴 막대가 그림 전체를 가운데 맞춰 기호가 아래로 처져 보였다 (2026-11-29)
         let pad: CGFloat = 3
-        let size = NSSize(width: base.size.width + pad, height: base.size.height + pad)
+        let size = NSSize(width: base.size.width + pad, height: base.size.height + pad * 2)
         let image = NSImage(size: size, flipped: false) { r in
-            base.draw(in: NSRect(x: 0, y: 0, width: base.size.width, height: base.size.height))
+            base.draw(in: NSRect(x: 0, y: pad, width: base.size.width, height: base.size.height))
             guard dot else { return true }
             let d: CGFloat = 6.5, ring: CGFloat = 1.5
             let dotRect = NSRect(x: r.width - d, y: r.height - d, width: d, height: d)
