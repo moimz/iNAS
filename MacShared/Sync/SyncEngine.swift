@@ -168,7 +168,7 @@ actor SyncEngine {
         folders[folderID]?.discard = true
         retired.removeValue(forKey: folderID)?.discard = true
         log("「\(name ?? folderID)」 폴더가 지워져 이 Mac 에서 동기화를 그만둠 (파일은 그대로 둠)")
-        try? FileManager.default.removeItem(at: SyncFolderIndex.stateURL(stateDir: stateDir, folderID: folderID))
+        SyncFolderIndex.removeState(stateDir: stateDir, folderID: folderID)
         peerDetails = peerDetails.filter { !$0.key.hasSuffix("|" + folderID) }
     }
 
@@ -295,10 +295,7 @@ actor SyncEngine {
             publish()
         case .index(let ix):
             guard let f = folders[ix.folder], p.folders.contains(ix.folder) else { return }
-            if ix.reset { f.remote[p.peer.keyID] = [:] }
-            var list = f.remote[p.peer.keyID] ?? [:]
-            for file in ix.files where Self.safeName(file.name) { list[file.name] = file }
-            f.remote[p.peer.keyID] = list
+            f.applyIndex(from: p.peer.keyID, files: ix.files.filter { Self.safeName($0.name) }, reset: ix.reset)
             // 나중 파일이 아닌 것이 새로 바뀌었으면 (내 것과 버전이 다름) 나중 파일 받기를 잠시 멈추고 먼저 받게
             if ix.files.contains(where: { $0.kind != .directory && f.files[$0.name]?.version != $0.version
                 && !f.isIgnored($0.name) && !f.isLater($0.name) }) {
@@ -770,7 +767,6 @@ actor SyncEngine {
         /// 이번에 다 받은 것 (상세 창 받기 줄에서 뺀다)
         var finished: Set<String> = []
         var stop = false
-        var localBlocks: [Data: (String, Int64)] = [:]
     }
 
     /// 파일 내용은 이만큼 같이 받는다. 작은 파일이 많을 때 파일마다 왕복 한 번씩 기다리면 바깥 인터넷(왕복 0.1초 남짓)에서
@@ -799,10 +795,6 @@ actor SyncEngine {
         // 받은 것은 다 끝날 때까지 모으지 않고 1초(또는 500개)마다 알린다 — 보낸 쪽 "보내기" 줄과 남은 개수가 받는 대로 줄게
         // (Syncthing 도 받는 동안 목록을 계속 보낸다). 목록 파일 저장은 10초마다
         let run = PullRun()
-        // 내 블록 찾기표 (같은 내용이면 저쪽에 안 묻고 내 파일에서 복사)
-        for (n, lf) in f.files where !lf.deleted && lf.kind == .file {
-            for b in lf.blocks { run.localBlocks[b.hash] = (n, b.offset) }
-        }
         // 순서(폴더 → 파일 → 지움)는 지키고, 이어진 파일 내용 받기만 여러 개를 같이 한다
         var i = 0
         // 받기를 시작하고 이만큼은 지나야 양보한다: 다른 Mac 이 큰 목록을 여러 묶음으로 보내는 동안(다시 붙은 직후 등)
@@ -885,7 +877,7 @@ actor SyncEngine {
             case (true, _): changedNames = try deleteItem(f, g)
             case (false, .directory): changedNames = try makeDirectory(f, g)
             case (false, .symlink): changedNames = try makeSymlink(f, g)
-            case (false, .file): changedNames = try await pullFile(f, g, from: p, localBlocks: run.localBlocks)
+            case (false, .file): changedNames = try await pullFile(f, g, from: p)
             }
             run.rescans += changedNames
             run.finished.insert(g.name)
@@ -941,7 +933,7 @@ actor SyncEngine {
     }
 
     /// 파일 받기: 임시 파일에 블록을 모아 해시 확인 → 충돌이면 내 것을 사본으로 → 제자리로
-    private func pullFile(_ f: SyncFolderIndex, _ g: SyncFile, from p: Peer, localBlocks: [Data: (String, Int64)]) async throws -> [String] {
+    private func pullFile(_ f: SyncFolderIndex, _ g: SyncFile, from p: Peer) async throws -> [String] {
         let fm = FileManager.default
         let cur = f.files[g.name]
         // 내용이 같으면 기록만 맞춘다 (Syncthing shortcutFile)
@@ -974,7 +966,8 @@ actor SyncEngine {
             }
         }
         for b in g.blocks {
-            if let (n, off) = localBlocks[b.hash], let src = try? FileHandle(forReadingFrom: f.url(of: n)) {
+            // 같은 내용이면 저쪽에 안 묻고 내 파일에서 복사 (찾기표는 목록이 바뀔 때마다 그 파일만 고쳐 둔다)
+            if let (n, off) = f.localBlock(b.hash), let src = try? FileHandle(forReadingFrom: f.url(of: n)) {
                 defer { try? src.close() }
                 if (try? src.seek(toOffset: UInt64(off))) != nil, let d = try? src.read(upToCount: Int(b.size)),
                    d.count == Int(b.size), Data(SHA256.hash(data: d)) == b.hash {
@@ -1123,30 +1116,28 @@ actor SyncEngine {
         let id = f.config.id
         pendingSendRows = [:]
         var s = status[id] ?? SyncFolderStatus()
-        let needs = f.needed().filter { connected[$0.from] != nil }
+        // 받을 것 · 파일 수 · 충돌 사본은 목록이 들고 있는 것(바뀐 이름만 다시 셈)을 쓴다
+        let needs = f.pendingNeeds().filter { connected[$0.from] != nil }
         s.needItems = needs.count
         s.needBytes = needs.reduce(0) { $0 + ($1.file.deleted ? 0 : $1.file.size) }
-        let live = f.files.values.filter { !$0.deleted }
         // 파일 수는 폴더를 빼고 센다 (다른 Mac 의 수와 같은 기준)
-        s.localFiles = live.filter { $0.kind != .directory }.count
-        s.localBytes = live.reduce(0) { $0 + $1.size }
+        s.localFiles = f.localFileCount
+        s.localBytes = f.localBytes
         // iNAS 기기(나 · 믿는 기기)가 만든 사본만. Syncthing 이 남긴 사본(끝이 Syncthing 기기 아이디)은 우리 충돌이 아니라 빼고 보여 준다
         var tags = [SyncFolderIndex.conflictTag(identity.shortID): name]
         for p in peers.values { tags[SyncFolderIndex.conflictTag(p.shortID)] = p.name }
         s.conflictDevices = tags
         let mine = Set(tags.keys)
-        s.conflicts = Array(live.filter { $0.kind == .file && SyncFolderIndex.isConflict($0.name) && mine.contains(SyncFolderIndex.conflictTagOf($0.name) ?? "") }
-            .map(\.name).sorted().prefix(500))
+        s.conflicts = Array(f.conflictNames.filter { mine.contains(SyncFolderIndex.conflictTagOf($0) ?? "") }.sorted().prefix(500))
         s.sharedWith = connected.values.filter { $0.folders.contains(id) }.map(\.peer.name).sorted()
         var peerNeed: [String: Int] = [:]
         var peerFiles: [String: Int] = [:]
         var peerBytes: [String: Int64] = [:]
         for p in connected.values where p.folders.contains(id) {
             peerNeed[p.peer.keyID] = peerNeeds(f, p.peer.keyID)
-            if let list = f.remote[p.peer.keyID] {
-                let theirs = list.values.filter { !$0.deleted && $0.kind != .directory }
-                peerFiles[p.peer.keyID] = theirs.count
-                peerBytes[p.peer.keyID] = theirs.reduce(0) { $0 + $1.size }
+            if let t = f.remoteTotals[p.peer.keyID] {
+                peerFiles[p.peer.keyID] = t.count
+                peerBytes[p.peer.keyID] = t.bytes
             }
         }
         s.peerNeed = peerNeed
@@ -1178,19 +1169,8 @@ actor SyncEngine {
     /// 저쪽이 받아야 할 수: 전역 버전과 저쪽 버전이 다른 이름 (지움인데 저쪽에 없으면 빼고)
     /// 저쪽이 받아야 할 수 (+ 그중 이 Mac 이 최신을 가진 파일 = 이 Mac 이 보낼 것)
     private func peerNeeds(_ f: SyncFolderIndex, _ peer: String) -> Int {
-        let theirs = f.remote[peer] ?? [:]
-        var names = Set(f.files.keys)
-        for list in f.remote.values { names.formUnion(list.keys) }
-        var n = 0
-        var sendable: [SyncFile] = []
-        for name in names where !f.isIgnored(name) {
-            guard let g = f.global(name) else { continue }
-            let t = theirs[name]
-            if let t, t.version == g.file.version { continue }
-            if g.file.deleted && (t == nil || t!.deleted) { continue }
-            n += 1
-            if g.file.kind == .file, !g.file.deleted, let mine = f.files[name], mine.version == g.file.version { sendable.append(g.file) }
-        }
+        let n = f.theirNeedCount(peer)
+        var sendable = f.sendableFiles(peer)
         // 들어온 시각 기억 (새것 추가 · 끝난 것 빼기)
         let id = f.config.id
         let now = Date()
@@ -1227,6 +1207,10 @@ actor SyncEngine {
     /// 시험용: 폴더 목록 (이름 → 항목)
     func localFiles(_ folderID: String) -> [String: SyncFile] { folders[folderID]?.files ?? [:] }
     func isBusy() -> Bool { !running.isEmpty }
+    /// 시험용: 폴더마다 증분 결과가 처음부터 센 것과 다르면 그 내용
+    func verifyIndexes() -> [String] {
+        folders.values.compactMap { f in f.verifyIncremental().map { "\(f.config.name): \($0)" } }
+    }
 }
 
 struct SyncError: LocalizedError {

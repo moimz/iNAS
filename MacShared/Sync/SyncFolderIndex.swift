@@ -20,6 +20,16 @@ final class SyncFolderIndex {
         var files: [String: SyncFile]
         var meta: [String: LocalMeta]
         var sequence: Int64
+        /// 이 목록 다음에 이어 쓰는 기록 파일 번호 (옛 목록 파일엔 없음)
+        var gen: Int?
+    }
+
+    /// 덧붙여 쓰는 기록 한 줄: 한 이름의 지금 상태
+    private struct JournalEntry: Codable {
+        var n: String
+        var f: SyncFile?
+        var m: LocalMeta?
+        var s: Int64
     }
 
     private(set) var config: SyncFolderConfig
@@ -29,12 +39,12 @@ final class SyncFolderIndex {
     /// 나중에 받을 파일 규칙 (예외 목록 문법)
     private(set) var later: SyncIgnore
 
-    /// 이 기기 목록 (NFC 이름 → 항목)
+    /// 이 기기 목록 (NFC 이름 → 항목). 바꾸기는 setFile · setMeta 로만 (바뀐 이름을 알아야 그 이름만 다시 계산 · 저장)
     private(set) var files: [String: SyncFile] = [:]
     private(set) var meta: [String: LocalMeta] = [:]
     private(set) var sequence: Int64 = 0
-    /// 다른 기기 목록 (기기 아이디 → 이름 → 항목). 연결될 때 통째로 다시 받는다
-    var remote: [String: [String: SyncFile]] = [:]
+    /// 다른 기기 목록 (기기 아이디 → 이름 → 항목). 연결될 때 통째로 다시 받는다. 바꾸기는 applyIndex 로만
+    private(set) var remote: [String: [String: SyncFile]] = [:]
     /// 마지막 오류 (폴더가 멈춘 이유)
     private(set) var stopReason: String?
 
@@ -50,27 +60,331 @@ final class SyncFolderIndex {
         self.ignore = SyncIgnore(config.ignores)
         self.later = SyncIgnore(config.later)
         stateURL = Self.stateURL(stateDir: stateDir, folderID: config.id)
-        if let data = try? Data(contentsOf: stateURL), let s = try? PropertyListDecoder().decode(Saved.self, from: data) {
-            files = s.files
-            meta = s.meta
-            sequence = s.sequence
-        }
+        load()
     }
 
     func update(config c: SyncFolderConfig) {
-        if c.ignores != config.ignores { ignore = SyncIgnore(c.ignores); ignoredCache = [:] }
+        if c.ignores != config.ignores { ignore = SyncIgnore(c.ignores); ignoredCache = [:]; allDirty = true }
         if c.later != config.later { later = SyncIgnore(c.later); laterCache = [:] }
         config = c
     }
 
+    // MARK: 저장 (목록 파일 + 덧붙이는 기록)
+    //
+    // 큰 폴더(7만여 개)는 목록 전체를 쓰는 데 1초가 걸려, 디스크 변경 · 받기마다 저장하면 엔진이 그만큼 묶였다 (2026-11-29).
+    // 그래서 바뀐 이름만 기록 파일(folder-<id>.journal-<번호>) 끝에 한 줄씩 덧붙이고, 기록이 목록의 1/4 을 넘으면
+    // 목록 전체를 새로 쓰고(번호 +1) 기록을 비운다. 읽을 때는 목록 → 같은 번호의 기록 순서로 (번호가 다른 기록은 버림:
+    // 목록을 새로 쓴 뒤 옛 기록을 지우기 전에 꺼졌을 때 옛 상태로 되돌리지 않게)
+
     /// 폴더를 지웠으면 true: 그 뒤 늦게 끝난 일이 목록 파일을 다시 만들지 않게
     var discard = false
+    private var gen = 0
+    private var journalCount = 0
+    /// 마지막 저장 뒤 바뀐 이름
+    private var unsaved = Set<String>()
+
+    /// 기록이 이만큼(또는 목록의 1/4)을 넘으면 목록을 새로 쓴다
+    nonisolated(unsafe) static var journalMin = 2000
+
+    private func journalURL(_ g: Int) -> URL {
+        stateURL.deletingPathExtension().appendingPathExtension("journal-\(g)")
+    }
+
+    /// 폴더의 목록 · 기록 파일을 다 지운다 (폴더가 iCloud 에서 지워졌을 때)
+    static func removeState(stateDir: URL, folderID: String) {
+        let fm = FileManager.default
+        let prefix = "folder-\(folderID)."
+        for n in (try? fm.contentsOfDirectory(atPath: stateDir.path)) ?? [] where n.hasPrefix(prefix) {
+            try? fm.removeItem(at: stateDir.appendingPathComponent(n))
+        }
+    }
+
+    private func load() {
+        if let data = try? Data(contentsOf: stateURL), let s = try? PropertyListDecoder().decode(Saved.self, from: data) {
+            files = s.files
+            meta = s.meta
+            sequence = s.sequence
+            gen = s.gen ?? 0
+        }
+        if let data = try? Data(contentsOf: journalURL(gen)) {
+            let d = JSONDecoder()
+            // 마지막 줄이 쓰다 만 것이면 버린다
+            for line in data.split(separator: UInt8(ascii: "\n")) {
+                guard let e = try? d.decode(JournalEntry.self, from: line) else { continue }
+                if let f = e.f { files[e.n] = f }
+                meta[e.n] = e.m
+                sequence = max(sequence, e.s)
+                journalCount += 1
+            }
+        }
+        removeOtherJournals()
+        rebuildDerived()
+    }
+
+    private func removeOtherJournals() {
+        let dir = stateURL.deletingLastPathComponent()
+        let prefix = stateURL.deletingPathExtension().lastPathComponent + ".journal-"
+        let keep = journalURL(gen).lastPathComponent
+        for n in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where n.hasPrefix(prefix) && n != keep {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(n))
+        }
+    }
 
     func save() {
+        guard !discard, !unsaved.isEmpty else { return }
+        if journalCount + unsaved.count > max(Self.journalMin, files.count / 4) || !appendJournal() {
+            saveAll()
+        }
+    }
+
+    /// 목록 전체를 새로 쓴다 (기록은 비움)
+    func saveAll() {
         guard !discard else { return }
-        guard let data = try? PropertyListEncoder().encode(Saved(files: files, meta: meta, sequence: sequence)) else { return }
+        let next = gen + 1
+        guard let data = try? PropertyListEncoder().encode(Saved(files: files, meta: meta, sequence: sequence, gen: next)) else { return }
         try? FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: stateURL, options: .atomic)
+        guard (try? data.write(to: stateURL, options: .atomic)) != nil else { return }
+        gen = next
+        journalCount = 0
+        unsaved = []
+        removeOtherJournals()
+    }
+
+    private func appendJournal() -> Bool {
+        let e = JSONEncoder()
+        var out = Data()
+        for n in unsaved {
+            guard let line = try? e.encode(JournalEntry(n: n, f: files[n], m: meta[n], s: sequence)) else { return false }
+            out.append(line)
+            out.append(UInt8(ascii: "\n"))
+        }
+        let u = journalURL(gen)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: u.path) {
+            try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard fm.createFile(atPath: u.path, contents: nil) else { return false }
+        }
+        guard let h = try? FileHandle(forWritingTo: u) else { return false }
+        defer { try? h.close() }
+        guard (try? h.seekToEnd()) != nil, (try? h.write(contentsOf: out)) != nil else { return false }
+        journalCount += unsaved.count
+        unsaved = []
+        return true
+    }
+
+    // MARK: 바꾸기 (여기로만)
+
+    private func setFile(_ f: SyncFile) {
+        let old = files.updateValue(f, forKey: f.name)
+        account(old: old, new: f)
+        if old == nil { link(f.name) }
+        dirty.insert(f.name)
+        unsaved.insert(f.name)
+    }
+
+    private func setMeta(_ name: String, _ m: LocalMeta?) {
+        guard meta[name] != m else { return }
+        meta[name] = m
+        unsaved.insert(name)
+    }
+
+    /// 다른 기기가 알려 온 목록 (reset = 처음부터 다시)
+    func applyIndex(from dev: String, files list: [SyncFile], reset: Bool) {
+        if reset || remote[dev] == nil {
+            remote[dev] = [:]
+            remoteTotals[dev] = Totals()
+            allDirty = true
+        }
+        for x in list {
+            let old = remote[dev]?.updateValue(x, forKey: x.name)
+            if let old, !old.deleted, old.kind != .directory { remoteTotals[dev]?.remove(old) }
+            if !x.deleted, x.kind != .directory { remoteTotals[dev]?.add(x) }
+            dirty.insert(x.name)
+        }
+    }
+
+    // MARK: 증분 계산 (바뀐 이름만)
+    //
+    // 받을 것 · 저쪽이 받을 것 · 파일 수를 바퀴마다 폴더 전체로 다시 셌더니, 빌드처럼 수천 개가 몇 초 간격으로 바뀌는 동안
+    // 바퀴마다 1–2초씩 계속 돌았다 (2026-11-29). Syncthing 처럼 결과를 들고 있다가 바뀐 이름만 다시 본다.
+    // 전체를 다시 세는 것은 처음 읽을 때 · 예외 규칙이 바뀔 때 · 다른 기기 목록을 처음부터 받을 때뿐
+
+    struct Totals: Equatable {
+        var count = 0
+        var bytes: Int64 = 0
+        mutating func add(_ f: SyncFile) { count += 1; bytes += f.size }
+        mutating func remove(_ f: SyncFile) { count -= 1; bytes -= f.size }
+    }
+
+    /// 이 기기 파일 수(폴더 빼고) · 크기(살아 있는 것 전부)
+    private(set) var localFileCount = 0
+    private(set) var localBytes: Int64 = 0
+    /// 살아 있는 충돌 사본 이름
+    private(set) var conflictNames = Set<String>()
+    /// 다른 기기 목록의 파일 수 · 크기 (지움 · 폴더 빼고)
+    private(set) var remoteTotals: [String: Totals] = [:]
+    /// 블록 해시 → 그 블록을 가진 내 파일 (같은 내용은 저쪽에 안 묻고 복사)
+    private var blockOwner: [Data: (name: String, offset: Int64)] = [:]
+    /// 폴더 → 바로 아래 이름 (위 폴더가 목록에 없어도 이어 둔다). 일부만 훑을 때 지워진 것을 그 아래에서만 찾으려고
+    private var children: [String: Set<String>] = ["": []]
+
+    /// 받을 것: 이름 → (전역 항목, 가진 기기)
+    private var need: [String: (file: SyncFile, from: String)] = [:]
+    /// 기기마다 저쪽이 받아야 할 이름 / 그중 이 Mac 이 최신을 가진 파일 (= 이 Mac 이 보낼 것)
+    private var theirNeed: [String: Set<String>] = [:]
+    private var sendable: [String: Set<String>] = [:]
+    private var dirty = Set<String>()
+    private var allDirty = true
+
+    private func account(old: SyncFile?, new: SyncFile) {
+        if let old, !old.deleted {
+            if old.kind != .directory { localFileCount -= 1 }
+            localBytes -= old.size
+            if old.kind == .file { for b in old.blocks where blockOwner[b.hash]?.name == old.name { blockOwner[b.hash] = nil } }
+        }
+        if !new.deleted {
+            if new.kind != .directory { localFileCount += 1 }
+            localBytes += new.size
+            if new.kind == .file { for b in new.blocks { blockOwner[b.hash] = (new.name, b.offset) } }
+        }
+        if !new.deleted, new.kind == .file, Self.isConflict(new.name) {
+            conflictNames.insert(new.name)
+        } else {
+            conflictNames.remove(new.name)
+        }
+    }
+
+    private static func parent(_ name: String) -> String {
+        name.lastIndex(of: "/").map { String(name[..<$0]) } ?? ""
+    }
+
+    private func link(_ name: String) {
+        var n = name
+        while !n.isEmpty {
+            let p = Self.parent(n)
+            if children[p, default: []].insert(n).inserted == false { return }
+            n = p
+        }
+    }
+
+    /// 이 이름과 그 아래 이름들 (목록에 있던 적 있는 것)
+    private func subtree(_ name: String, into out: inout Set<String>) {
+        guard out.insert(name).inserted else { return }
+        for c in children[name] ?? [] { subtree(c, into: &out) }
+    }
+
+    private func rebuildDerived() {
+        localFileCount = 0
+        localBytes = 0
+        conflictNames = []
+        blockOwner = [:]
+        children = ["": []]
+        for f in files.values {
+            account(old: nil, new: f)
+            link(f.name)
+        }
+        allDirty = true
+    }
+
+    private func refresh() {
+        if allDirty {
+            allDirty = false
+            dirty = []
+            need = [:]
+            theirNeed = [:]
+            sendable = [:]
+            var names = Set(files.keys)
+            for list in remote.values { names.formUnion(list.keys) }
+            for n in names { recompute(n) }
+        }
+        while let n = dirty.popFirst() { recompute(n) }
+    }
+
+    private func recompute(_ name: String) {
+        need[name] = nil
+        // remote 의 기기들로 돈다 (theirNeed 를 돌며 고치면 바꿀 때마다 사전 전체가 복사된다)
+        for d in remote.keys {
+            theirNeed[d]?.remove(name)
+            sendable[d]?.remove(name)
+        }
+        guard let g = global(name) else { return }
+        // 예외 규칙(정규식)은 할 일이 있는 이름에만 본다: 처음 셀 때 모든 이름에 돌리면 7만여 개에 4초 걸렸다
+        var ignored: Bool?
+        func skip() -> Bool {
+            if ignored == nil { ignored = isIgnored(name) }
+            return ignored!
+        }
+        // 내가 받을 것: 전역 버전이 다른 기기 것이고 내 것과 버전이 다를 때 (지움인데 나도 없으면 목록만 맞춘다)
+        if let from = g.from {
+            let local = files[name]
+            if local?.version != g.file.version, !skip() {
+                if g.file.deleted && (local == nil || local!.deleted) {
+                    adoptWithoutDisk(g.file)  // 이름이 다시 dirty 가 되어 한 번 더 본다
+                    return
+                }
+                need[name] = (g.file, from)
+            }
+        }
+        // 저쪽이 받을 것: 전역 버전과 저쪽 버전이 다를 때 (지움인데 저쪽에 없으면 빼고)
+        let mineIsGlobal = g.file.kind == .file && !g.file.deleted && files[name]?.version == g.file.version
+        for (d, list) in remote {
+            let t = list[name]
+            if let t, t.version == g.file.version { continue }
+            if g.file.deleted && (t == nil || t!.deleted) { continue }
+            if skip() { return }
+            theirNeed[d, default: []].insert(name)
+            if mineIsGlobal { sendable[d, default: []].insert(name) }
+        }
+    }
+
+    /// 받을 것 (줄 세우지 않음)
+    func pendingNeeds() -> [(file: SyncFile, from: String)] {
+        refresh()
+        return Array(need.values)
+    }
+
+    /// 저쪽이 받아야 할 수. 목록을 아직 안 보낸 기기면 내 것 전부가 받을 것
+    func theirNeedCount(_ dev: String) -> Int {
+        if remote[dev] == nil { applyIndex(from: dev, files: [], reset: true) }
+        refresh()
+        return theirNeed[dev]?.count ?? 0
+    }
+
+    /// 이 Mac 이 저쪽에 보낼 것 (내가 전역 최신을 가진 파일)
+    func sendableFiles(_ dev: String) -> [SyncFile] {
+        refresh()
+        return (sendable[dev] ?? []).compactMap { files[$0] }
+    }
+
+    /// 같은 블록을 가진 내 파일
+    func localBlock(_ hash: Data) -> (name: String, offset: Int64)? { blockOwner[hash] }
+
+    /// 시험용: 증분 결과가 처음부터 다시 센 것과 같은지 (다르면 무엇이 다른지)
+    func verifyIncremental() -> String? {
+        refresh()
+        let n0 = need, t0 = theirNeed, s0 = sendable, c0 = (localFileCount, localBytes, conflictNames, remoteTotals)
+        let b0 = blockOwner
+        rebuildDerived()
+        var rt: [String: Totals] = [:]
+        for (d, list) in remote {
+            var t = Totals()
+            for x in list.values where !x.deleted && x.kind != .directory { t.add(x) }
+            rt[d] = t
+        }
+        remoteTotals = rt
+        refresh()
+        var diff: [String] = []
+        if Set(n0.keys) != Set(need.keys) { diff.append("받을 것 \(n0.count) ≠ \(need.count)") }
+        func clean(_ x: [String: Set<String>]) -> [String: Set<String>] { x.filter { !$0.value.isEmpty } }
+        if clean(t0) != clean(theirNeed) { diff.append("저쪽 받을 것 \(t0.mapValues(\.count)) ≠ \(theirNeed.mapValues(\.count))") }
+        if clean(s0) != clean(sendable) { diff.append("보낼 것 \(s0.mapValues(\.count)) ≠ \(sendable.mapValues(\.count))") }
+        if c0.0 != localFileCount || c0.1 != localBytes { diff.append("파일 수 \(c0.0)/\(c0.1) ≠ \(localFileCount)/\(localBytes)") }
+        if c0.2 != conflictNames { diff.append("충돌 사본 \(c0.2.count) ≠ \(conflictNames.count)") }
+        if c0.3 != remoteTotals { diff.append("저쪽 합계 \(c0.3) ≠ \(remoteTotals)") }
+        // 블록 찾기표는 같은 블록을 가진 파일이 여럿이면 하나를 잃을 수 있다(복사 기회만 줄어듦) → 가리키는 곳이 맞는지만
+        let wrong = b0.filter { h, o in !(files[o.name].map { !$0.deleted && $0.blocks.contains { $0.hash == h && $0.offset == o.offset } } ?? false) }
+        if !wrong.isEmpty { diff.append("틀린 블록 \(wrong.count)") }
+        return diff.isEmpty ? nil : diff.joined(separator: ", ")
     }
 
     // MARK: 폴더 확인
@@ -281,7 +595,15 @@ final class SyncFolderIndex {
                 n = n[..<slash]
             }
         }
-        for (name, f) in files where !f.deleted && !seen.contains(name) {
+        // 일부만 훑었으면 그 아래 이름만 본다 (폴더 전체를 돌지 않게)
+        var candidates: Set<String>?
+        if let scopeSet {
+            var c = Set<String>()
+            for sc in scopeSet { subtree(sc, into: &c) }
+            candidates = c
+        }
+        for name in candidates.map(Array.init) ?? Array(files.keys) {
+            guard let f = files[name], !f.deleted, !seen.contains(name) else { continue }
             if !inScope(name) { continue }
             if isIgnored(name) { continue }
             sequence += 1
@@ -296,8 +618,8 @@ final class SyncFolderIndex {
             d.modifiedBy = me
             d.sequence = sequence
             d.symlinkTarget = nil
-            files[name] = d
-            meta[name] = nil
+            setFile(d)
+            setMeta(name, nil)
             changed.append(d)
         }
         if !changed.isEmpty { save() }
@@ -318,7 +640,7 @@ final class SyncFolderIndex {
         // 내용 · 종류 · 권한 · 수정 시각이 그대로면(inode 만 바뀜) 버전을 올리지 않고 기록만 맞춘다
         if let old, !old.deleted, old.kind == s.kind, old.permissions == s.permissions, old.symlinkTarget == s.target,
            s.kind != .file || (old.blocksHash == blocksHash && old.size == s.size && old.modified == s.modified) {
-            meta[name] = LocalMeta(inode: s.inode, diskName: diskName)
+            setMeta(name, LocalMeta(inode: s.inode, diskName: diskName))
             return nil
         }
         sequence += 1
@@ -327,8 +649,8 @@ final class SyncFolderIndex {
             version: (old?.version ?? SyncVector()).updated(me), sequence: sequence, blocks: blocks, blocksHash: blocksHash,
             previousBlocksHash: old?.blocksHash, modifiedBy: me, symlinkTarget: s.target
         )
-        files[name] = f
-        meta[name] = LocalMeta(inode: s.inode, diskName: diskName)
+        setFile(f)
+        setMeta(name, LocalMeta(inode: s.inode, diskName: diskName))
         return f
     }
 
@@ -366,38 +688,17 @@ final class SyncFolderIndex {
         return best
     }
 
-    /// 받아야 할 것: 전역 버전이 다른 기기 것이고 내 것과 버전이 다를 때 (지움인데 나도 없으면 빼고)
+    /// 받아야 할 것, 받을 순서로: 폴더 먼저(얕은 것부터), 그다음 파일, 지움(깊은 것부터) — Syncthing 순서.
+    /// 나중에 받을 파일은 맨 끝 (폴더 만들기 · 지움은 네트워크 일이 없어 그대로 앞에서)
     func needed() -> [(file: SyncFile, from: String)] {
-        var names = Set<String>()
-        for list in remote.values { names.formUnion(list.keys) }
-        var out: [(SyncFile, String)] = []
-        for name in names {
-            guard let g = global(name), let from = g.from else { continue }
-            if isIgnored(name) { continue }
-            let local = files[name]
-            if let local, local.version == g.file.version { continue }
-            if g.file.deleted && (local == nil || local!.deleted) {
-                // 나도 없는데 지움만 다름: 목록만 맞춘다(디스크 할 일 없음)
-                adoptWithoutDisk(g.file)
-                continue
-            }
-            out.append((g.file, from))
+        refresh()
+        let items = need.values.map { n -> (key: (Int, Int, String), item: (file: SyncFile, from: String)) in
+            let f = n.file
+            let rank = f.deleted ? 2 : (f.kind == .directory ? 0 : ((!later.isEmpty && isLater(f.name)) ? 3 : 1))
+            let depth = f.name.utf8.reduce(1) { $0 + ($1 == UInt8(ascii: "/") ? 1 : 0) }
+            return ((rank, rank == 2 ? -depth : depth, f.name), n)
         }
-        // 폴더 먼저(얕은 것부터), 그다음 파일, 지움(깊은 것부터) — Syncthing 순서.
-        // 나중에 받을 파일은 맨 끝 (폴더 만들기 · 지움은 네트워크 일이 없어 그대로 앞에서)
-        var lateFiles = Set<String>()
-        if !later.isEmpty {
-            for (g, _) in out where !g.deleted && g.kind != .directory && isLater(g.name) { lateFiles.insert(g.name) }
-        }
-        return out.sorted { a, b in
-            func rank(_ f: SyncFile) -> Int { f.deleted ? 2 : (f.kind == .directory ? 0 : (lateFiles.contains(f.name) ? 3 : 1)) }
-            let ra = rank(a.0), rb = rank(b.0)
-            if ra != rb { return ra < rb }
-            let da = a.0.name.split(separator: "/").count, db = b.0.name.split(separator: "/").count
-            if ra == 2 { return da > db }
-            if da != db { return da < db }
-            return a.0.name < b.0.name
-        }
+        return items.sorted { $0.key < $1.key }.map(\.item)
     }
 
     /// 디스크 일 없이 목록만 전역 버전으로 (지움끼리 등)
@@ -406,7 +707,7 @@ final class SyncFolderIndex {
         sequence += 1
         var f = g
         f.sequence = sequence
-        files[g.name] = f
+        setFile(f)
     }
 
     // MARK: 디스크에 쓰기 (받기)
@@ -429,11 +730,11 @@ final class SyncFolderIndex {
         sequence += 1
         var f = g
         f.sequence = sequence
-        files[g.name] = f
+        setFile(f)
         if g.deleted {
-            meta[g.name] = nil
+            setMeta(g.name, nil)
         } else if let diskName, let s = stat(root.appendingPathComponent(diskName)) {
-            meta[g.name] = LocalMeta(inode: s.inode, diskName: diskName)
+            setMeta(g.name, LocalMeta(inode: s.inode, diskName: diskName))
         }
     }
 

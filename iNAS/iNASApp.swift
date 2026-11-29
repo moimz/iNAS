@@ -103,7 +103,10 @@ struct DetailWindowOpener: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
-        let _ = { [openWindow] in FolderDetailRequest.opener = { openWindow(id: "folderDetail", value: $0) } }()
+        let _ = { [openWindow] in
+            FolderDetailRequest.opener = { openWindow(id: "folderDetail", value: $0) }
+            AppDelegate.mainOpener = { openWindow(id: "main") }
+        }()
         CommandGroup(after: .windowArrangement) {}
     }
 }
@@ -135,6 +138,20 @@ enum FolderDetailRequest {
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// DetailWindowOpener 가 넣어 둠: 메인 창 열기
+    @MainActor static var mainOpener: (() -> Void)?
+
+    /// Dock 아이콘 · 메뉴 막대 "iNAS 열기": 메인 창을 연다(있으면 앞으로).
+    /// SwiftUI 기본 동작은 보이는 창이 하나도 없을 때만 메인 창을 다시 여는데, 설정 창만 떠 있으면 그 창이 보이는 창이라
+    /// 아무 일도 안 일어났다 (사용자 2026-11-29)
+    @MainActor
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Window 장면이라 이미 열려 있으면 그 창을 앞으로 가져온다
+        guard let open = Self.mainOpener else { return true }
+        open()
+        return false
+    }
 
     /// `inas://settings` — 메뉴 막대(iNASAgent)의 "iNAS 설정…". 설정 창만 띄운다.
     /// `inas://detail/<폴더 아이디>?tab=N[&peer=<키 아이디>]` — 메뉴 막대 폴더의 기기 줄 · "충돌 사본 관리…". 그 폴더(그 기기) 상세 창을 연다.
