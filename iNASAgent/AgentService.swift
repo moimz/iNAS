@@ -123,7 +123,15 @@ final class AgentService: NSObject {
     }
 
     private func startSync() {
+        // 폴더 설정을 먼저 넣는다: 시작하자마자 iCloud 에 올리는 내 기록에 폴더가 빠지지 않게
+        sync.setFolders(folders.engineConfigs())
+        sync.onStuck = { [weak self] in self?.restartForNewApp(reason: "iCloud 연결이 풀리지 않아 에이전트를 다시 띄웁니다.") }
         sync.start()
+        // 앱이 업데이트로 바뀌었는데 깨어남 · 네트워크 변화가 없고 앱 창도 열지 않으면 옛 에이전트가 그대로 돌았다
+        // (2026-11-30 맥북, 143 으로 17시간). 1분마다도 본다
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.exitIfAppReplaced() }
+        }
         // 폴더가 iCloud 에서 지워지면 이 Mac 의 목록 파일도 지운다 (표시 파일 · 설정은 SyncFolderStore 가)
         folders.onFolderDeleted = { [weak self] id in
             guard let self else { return }
@@ -429,8 +437,8 @@ final class AgentService: NSObject {
         }
     }
 
-    fileprivate func restartForNewApp() {
-        Log.app.info("앱이 새 버전이라 에이전트를 다시 띄웁니다.")
+    fileprivate func restartForNewApp(reason: String = "앱이 새 버전이라 에이전트를 다시 띄웁니다.") {
+        Log.app.info("\(reason, privacy: .public)")
         exit(EX_TEMPFAIL)
     }
 }

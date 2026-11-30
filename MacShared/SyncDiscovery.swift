@@ -421,6 +421,11 @@ final class SyncDiscovery: ObservableObject {
     // MARK: iCloud (CloudKit 개인 DB, Sync 영역에 기기마다 기록 하나)
 
     /// 바뀐 기록만 받고(변경 토큰), 내 기록은 바뀌었거나 1분 지났으면 올린다
+    /// iCloud "Client went away" 가 연속 몇 번인지. 이만큼 되면 onStuck (에이전트가 스스로 끝나 launchd 가 새로 띄움)
+    private var iCloudGoneCount = 0
+    private static let iCloudGoneRestart = 4
+    var onStuck: (() -> Void)?
+
     func pollICloud(forceSave: Bool = false) async {
         // 겹쳐 부르면 끝난 뒤 한 번 더
         if iCloudBusy {
@@ -467,14 +472,25 @@ final class SyncDiscovery: ObservableObject {
                 lastSavedAt = Date()
             }
             iCloudOK = true
+            iCloudGoneCount = 0
             iCloudStatus = "올림 · 기기 \(allDevices.count)대 (내 기록 포함)"
         } catch {
             iCloudOK = false
             iCloudStatus = "iCloud 오류: \(error.localizedDescription)"
             note(iCloudStatus)
             if SyncCloud.isClientGone(error) {
-                SyncCloud.resetContainer()
-                note("iCloud 연결이 끊긴 채라 컨테이너를 새로 만듦")
+                iCloudGoneCount += 1
+                // 컨테이너를 새로 만들어도 이 프로세스에서는 풀리지 않은 적이 있다: 맥북 에이전트가 밤새 15초마다 같은 실패만 하며
+                // 다른 Mac 기록을 못 받아 폴더 화면에서 맥 미니가 사라졌고, 다시 띄우자 바로 풀렸다 (2026-11-30)
+                if iCloudGoneCount >= Self.iCloudGoneRestart {
+                    note("iCloud 연결이 \(iCloudGoneCount)번 연속 끊겨 에이전트를 다시 띄움")
+                    onStuck?()
+                } else {
+                    SyncCloud.resetContainer()
+                    note("iCloud 연결이 끊긴 채라 컨테이너를 새로 만듦")
+                }
+            } else {
+                iCloudGoneCount = 0
             }
             if let ck = error as? CKError, ck.code == .changeTokenExpired { changeToken = nil }
         }

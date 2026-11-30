@@ -37,11 +37,29 @@ struct FolderEditor: View {
         return (.synced, "동기화 완료")
     }
 
-    /// 이 폴더를 쓰는 다른 Mac (iCloud 기록 + 지금 연결된 기기), 지운 기기는 빼고
+    /// 이 폴더를 쓰는 다른 Mac (iCloud 기록 + 지금 연결된 기기 + 전에 이 폴더에서 본 기기), 지운 기기는 빼고.
+    /// 한 번 본 기기는 기억한다: 저쪽 기록이 잠깐 폴더 없이 올라오거나 이 Mac 이 iCloud 를 못 받는 동안
+    /// 그 기기가 화면에서 사라졌다 (2026-11-30 맥북에서 맥 미니)
     private var otherDevices: [SyncSnapshot.Peer] {
-        let connected = Set(status?.peerNeed.keys.map { $0 } ?? [])
+        let known = FolderKnownDevices.ids(folderID)
         return (agent.sync?.peers ?? []).filter { p in
-            p.blockedKey == nil && (p.device.folders[folderID] != nil || p.keyID.map { connected.contains($0) } == true)
+            p.blockedKey == nil && (usesFolder(p) || known.contains(p.id))
+        }
+    }
+
+    /// 지금 정보로 이 폴더를 쓴다고 알 수 있는 기기
+    private func usesFolder(_ p: SyncSnapshot.Peer) -> Bool {
+        p.device.folders[folderID] != nil || p.keyID.map { status?.peerNeed[$0] != nil } == true
+    }
+
+    /// 기억 고치기: 쓰는 게 보이면 더하고, 지금 연결돼 있고 방금 올린 기록에 이 폴더가 없으면(저쪽에서 끔) 뺀다
+    private func rememberDevices() {
+        for p in agent.sync?.peers ?? [] where p.blockedKey == nil {
+            if usesFolder(p) {
+                FolderKnownDevices.add(p.id, folderID)
+            } else if p.connected, Date().timeIntervalSince(p.device.updatedAt) < 120 {
+                FolderKnownDevices.remove(p.id, folderID)
+            }
         }
     }
 
@@ -179,6 +197,7 @@ struct FolderEditor: View {
             .padding(12)
             .background(.bar)
         }
+        .onChange(of: agent.sync?.peers, initial: true) { rememberDevices() }
         .onAppear {
             name = folders.folder(folderID)?.name ?? ""
             ignores = folders.folder(folderID)?.ignores ?? ""
@@ -194,5 +213,27 @@ struct FolderEditor: View {
             // 다른 Mac 에서 바꾼 이름이 들어오면 (내가 고치는 중이 아닐 때) 반영
             if let new, new != name { name = new }
         }
+    }
+}
+
+/// 폴더마다 이 Mac 화면에서 본 적 있는 다른 기기 (이 Mac 에만, 앱 설정)
+enum FolderKnownDevices {
+    private static let key = "folderKnownDevices"
+
+    private static var all: [String: [String]] {
+        get { Prefs.defaults.dictionary(forKey: key) as? [String: [String]] ?? [:] }
+        set { Prefs.defaults.set(newValue, forKey: key) }
+    }
+
+    static func ids(_ folderID: String) -> Set<String> { Set(all[folderID] ?? []) }
+
+    static func add(_ deviceID: String, _ folderID: String) {
+        guard !ids(folderID).contains(deviceID) else { return }
+        all[folderID, default: []].append(deviceID)
+    }
+
+    static func remove(_ deviceID: String, _ folderID: String) {
+        guard ids(folderID).contains(deviceID) else { return }
+        all[folderID]?.removeAll { $0 == deviceID }
     }
 }
