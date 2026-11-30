@@ -39,26 +39,27 @@ struct FolderEditor: View {
 
     /// 이 폴더를 쓰는 다른 Mac (iCloud 기록 + 지금 연결된 기기 + 전에 이 폴더에서 본 기기), 지운 기기는 빼고.
     /// 한 번 본 기기는 기억한다: 저쪽 기록이 잠깐 폴더 없이 올라오거나 이 Mac 이 iCloud 를 못 받는 동안
-    /// 그 기기가 화면에서 사라졌다 (2026-11-30 맥북에서 맥 미니)
+    /// 그 기기가 화면에서 사라졌다 (2026-11-30 맥북에서 맥 미니). 빼는 것은 iCloud 에서 받은 그 기기 기록이
+    /// "이 폴더 동기화를 껐다" 고 할 때만 (기록에 폴더가 없다 · 연결이 없다 만으로는 빼지 않는다)
     private var otherDevices: [SyncSnapshot.Peer] {
         let known = FolderKnownDevices.ids(folderID)
         return (agent.sync?.peers ?? []).filter { p in
-            p.blockedKey == nil && (usesFolder(p) || known.contains(p.id))
+            p.blockedKey == nil && !p.device.turnedOff(folderID) && (usesFolder(p) || known.contains(p.id))
         }
     }
 
     /// 지금 정보로 이 폴더를 쓴다고 알 수 있는 기기
     private func usesFolder(_ p: SyncSnapshot.Peer) -> Bool {
-        p.device.folders[folderID] != nil || p.keyID.map { status?.peerNeed[$0] != nil } == true
+        p.device.syncs(folderID) || p.keyID.map { status?.peerNeed[$0] != nil } == true
     }
 
-    /// 기억 고치기: 쓰는 게 보이면 더하고, 지금 연결돼 있고 방금 올린 기록에 이 폴더가 없으면(저쪽에서 끔) 뺀다
+    /// 기억 고치기: 쓰는 게 보이면 더하고, 그 기기 iCloud 기록이 이 폴더를 껐다고 하면 뺀다
     private func rememberDevices() {
         for p in agent.sync?.peers ?? [] where p.blockedKey == nil {
-            if usesFolder(p) {
-                FolderKnownDevices.add(p.id, folderID)
-            } else if p.connected, Date().timeIntervalSince(p.device.updatedAt) < 120 {
+            if p.device.turnedOff(folderID) {
                 FolderKnownDevices.remove(p.id, folderID)
+            } else if usesFolder(p) {
+                FolderKnownDevices.add(p.id, folderID)
             }
         }
     }

@@ -204,6 +204,16 @@ extension SyncDevice {
         return SyncPeer(publicKey: k, name: name)
     }
 
+    /// 이 기기에서 사용자가 동기화를 끈 폴더는 folders 에 "off:<고유값>" 으로 남긴다 (lastSync = 끈 시각).
+    /// 새 CloudKit 칸을 만들면 운영 스키마를 다시 올려야 하고, 옛 빌드(아이폰 등)는 고유값으로만 찾아 이 열쇠를 모른 척한다
+    static let offPrefix = "off:"
+
+    /// 이 기기가 이 폴더를 동기화한다고 올렸는지
+    func syncs(_ folderID: String) -> Bool { folders[folderID] != nil }
+
+    /// 이 기기가 이 폴더의 동기화를 껐다고 올렸는지 (켜져 있다는 기록이 같이 있으면 켜진 쪽)
+    func turnedOff(_ folderID: String) -> Bool { !syncs(folderID) && folders[Self.offPrefix + folderID] != nil }
+
     /// 아이폰 · 아이패드처럼 들어오는 연결을 받지 않는 손님 기기 (Mac 이 붙으러 가지 않는다)
     var isClient: Bool { internalPort == 0 && (model.hasPrefix("iPhone") || model.hasPrefix("iPad")) }
 }

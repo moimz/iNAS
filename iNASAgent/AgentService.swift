@@ -124,11 +124,13 @@ final class AgentService: NSObject {
 
     private func startSync() {
         // 폴더 설정을 먼저 넣는다: 시작하자마자 iCloud 에 올리는 내 기록에 폴더가 빠지지 않게
-        sync.setFolders(folders.engineConfigs())
+        sync.setFolders(folders.engineConfigs(), off: folders.turnedOffIDs())
         sync.onStuck = { [weak self] in self?.restartForNewApp(reason: "iCloud 연결이 풀리지 않아 에이전트를 다시 띄웁니다.") }
         sync.start()
-        // 앱이 업데이트로 바뀌었는데 깨어남 · 네트워크 변화가 없고 앱 창도 열지 않으면 옛 에이전트가 그대로 돌았다
-        // (2026-11-30 맥북, 143 으로 17시간). 1분마다도 본다
+        // 앱이 업데이트로 바뀌면 바로 끝낸다(launchd 가 새 빌드로 띄움). Sparkle 자동 설치는 앱이 끝난 뒤 갈아 끼우고 다시 띄우지 않아
+        // 앱이 에이전트에 알릴 틈이 없고, 그동안은 깨어남 · 네트워크 변경 때만 확인해 옛 에이전트가 그대로 돌았다
+        // (2026-11-30 맥북, 143 으로 17시간). 앱이 든 폴더(/Applications)의 바뀜을 받아 보고, 놓칠 때를 대비해 1분마다도 본다
+        watchAppFolder()
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.exitIfAppReplaced() }
         }
@@ -142,7 +144,7 @@ final class AgentService: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
                 guard let self else { return }
-                self.sync.setFolders(self.folders.engineConfigs())
+                self.sync.setFolders(self.folders.engineConfigs(), off: self.folders.turnedOffIDs())
             }
             .store(in: &cancellables)
         // 상태가 바뀌면 0.5초 모아 앱 창에 보낸다
@@ -405,6 +407,26 @@ final class AgentService: NSObject {
         if status.events.count > EventStore.limit { status.events.removeLast(status.events.count - EventStore.limit) }
         EventStore.save(status.events)
         broadcast()
+    }
+
+    private var appFolderWatch: DispatchSourceFileSystemObject?
+
+    /// 앱이 든 폴더에 항목이 생기거나 지워지거나 이름이 바뀌면(앱 갈아 끼우기) 잠깐 뒤 빌드 번호를 본다.
+    /// 갈아 끼우는 도중이면 새 앱이 아직 없을 수 있어 2초 · 10초 뒤 두 번 본다
+    private func watchAppFolder() {
+        let fd = open(Self.mainAppURL.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        src.setEventHandler {
+            for delay in [2.0, 10.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    MainActor.assumeIsolated { AgentService.shared.exitIfAppReplaced() }
+                }
+            }
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        appFolderWatch = src
     }
 
     /// 앱이 새 버전으로 바뀌었으면(Sparkle 업데이트 등) 끝낸다. launchd 가 새 실행 파일로 다시 띄운다.

@@ -56,6 +56,8 @@ final class SyncDiscovery: ObservableObject {
     nonisolated static let blockRecordType = "SyncBlock"
     private var cleanedOldRecord = false
     private var folderConfigs: [SyncFolderConfig] = []
+    /// 이 Mac 에서 사용자가 동기화를 끈 폴더 (iCloud 내 기록에 "꺼짐" 으로 남겨, 다른 Mac 화면이 그때만 이 기기를 뺀다)
+    private var offFolderIDs: Set<String> = []
     private var gateway: UPnPGateway?
     private var mappedExternal: UInt16?
     private var timers: [Timer] = []
@@ -237,6 +239,10 @@ final class SyncDiscovery: ObservableObject {
                 out[c.id] = SyncDeviceFolder(state: SyncFolderStatus.State.waiting.rawValue, needItems: 0, lastSync: me.folders[c.id]?.lastSync)
             }
         }
+        for id in offFolderIDs where out[id] == nil {
+            let key = SyncDevice.offPrefix + id
+            out[key] = me.folders[key] ?? SyncDeviceFolder(state: "off", needItems: 0, lastSync: Date())
+        }
         me.folders = out
     }
 
@@ -333,8 +339,12 @@ final class SyncDiscovery: ObservableObject {
 
     // MARK: 폴더
 
-    /// 이 Mac 에서 켜진 폴더 (AppModel 이 SyncFolderStore 를 보고 넘김)
-    func setFolders(_ configs: [SyncFolderConfig]) {
+    /// 이 Mac 에서 켜진 폴더와 사용자가 끈 폴더 (에이전트가 SyncFolderStore 를 보고 넘김)
+    func setFolders(_ configs: [SyncFolderConfig], off: Set<String>) {
+        if off != offFolderIDs {
+            offFolderIDs = off
+            updateMyFolders()
+        }
         guard configs != folderConfigs else { return }
         folderConfigs = configs
         updateMyFolders()

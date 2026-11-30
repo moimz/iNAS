@@ -93,6 +93,12 @@ final class SyncFolderStore: ObservableObject {
         return out
     }
 
+    /// 이 Mac 에서 사용자가 동기화를 끈 폴더 (설정이 있고 끔). 처음부터 안 켠 폴더는 넣지 않는다
+    func turnedOffIDs() -> Set<String> {
+        let ids = Set(folders.map(\.id))
+        return Set(local.filter { ids.contains($0.key) && !$0.value.enabled }.map(\.key))
+    }
+
     /// 이 Mac 에서 켠 폴더가 있는지 (에이전트를 늘 띄워야 하는지)
     var anyEnabled: Bool { local.values.contains { $0.enabled && $0.path != nil } }
     func setting(_ id: String) -> LocalFolderSetting { local[id] ?? LocalFolderSetting() }
