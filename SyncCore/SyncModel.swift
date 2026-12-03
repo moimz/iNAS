@@ -82,6 +82,21 @@ struct SyncBlock: Codable, Equatable, Hashable {
     var offset: Int64
     var size: Int32
     var hash: Data
+
+    /// 0 으로만 찬 블록의 해시 (표준 블록 크기 128KiB ~ 16MiB 만. 파일 끝의 짧은 블록은 따지지 않는다)
+    static let zeroHashes: [Int32: Data] = {
+        var out: [Int32: Data] = [:]
+        var bs = 128 << 10
+        while bs <= 16 << 20 {
+            out[Int32(bs)] = Data(SHA256.hash(data: Data(count: bs)))
+            bs <<= 1
+        }
+        return out
+    }()
+
+    /// 0 으로만 찬 블록인지. 이런 블록은 주고받지 않고 받는 쪽에서 빈칸(sparse)으로 둔다.
+    /// Xcode 빌드 캐시처럼 겉보기 수십 GB 에 실제는 몇 KB 인 파일이 있다 (2026-12-04)
+    var isZero: Bool { Self.zeroHashes[size] == hash }
 }
 
 /// 파일 목록 한 항목 (Syncthing FileInfo)
@@ -108,6 +123,9 @@ struct SyncFile: Codable, Equatable {
     var symlinkTarget: String?
 
     var modifiedDate: Date { Date(timeIntervalSince1970: TimeInterval(modified) / 1e9) }
+
+    /// 0 블록을 뺀 실제 크기 (화면 용량 · 주고받을 양은 이것으로 센다)
+    var dataSize: Int64 { blocks.reduce(size) { $1.isZero ? $0 - Int64($1.size) : $0 } }
 
     /// 내용이 같은지 (Syncthing BlocksEqual)
     func blocksEqual(_ o: SyncFile) -> Bool {

@@ -90,6 +90,7 @@ actor SyncClient {
 
     /// 블록 하나 받기 (해시 확인)
     func block(_ folder: String, name: String, _ b: SyncBlock, timeout: Double = 60) async throws -> Data {
+        if b.isZero { return Data(count: Int(b.size)) }
         guard let fc = conn, helloWait == nil else { throw ClientError(message: "연결 안 됨", unreachable: true) }
         let id = nextID
         nextID += 1

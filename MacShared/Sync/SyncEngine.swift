@@ -544,9 +544,9 @@ actor SyncEngine {
         var busy = (sendingNow[r.folder]?[key] ?? [:]).filter { now.timeIntervalSince($0.value) < Self.sendingFor }
         busy[r.name] = now
         sendingNow[r.folder, default: [:]][key] = busy
-        if total >= file.size {
+        if total >= file.dataSize {
             SyncFolderDetail.pushRecent(&recentSent[r.folder, default: []], SyncFolderDetail.Transfer(
-                since: now, path: r.name, peer: key, done: file.size, total: file.size, active: false, finished: true))
+                since: now, path: r.name, peer: key, done: file.dataSize, total: file.dataSize, active: false, finished: true))
         }
         // 도는 표시는 지금 보내는 파일들에만 (한동안 요청이 없는 줄은 끈다). 줄 순서는 다음 상태 갱신 때 다시 맞춘다
         detail.update(r.folder) { d in
@@ -744,12 +744,12 @@ actor SyncEngine {
         let recent = (recentReceived[id] ?? []).filter { !names.contains($0.path) || finished.contains($0.path) }
         let rows = recent + ordered.prefix(SyncFolderDetail.rowLimit - recent.count).map { n in
             SyncFolderDetail.Transfer(since: since[n.file.name] ?? now, path: n.file.name, peer: n.from,
-                                      done: pullDone[id]?[n.file.name] ?? 0, total: n.file.deleted ? 0 : n.file.size,
+                                      done: pullDone[id]?[n.file.name] ?? 0, total: n.file.deleted ? 0 : n.file.dataSize,
                                       active: pullingNow[id]?.contains(n.file.name) == true,
                                       later: f.isLater(n.file.name) ? true : nil)
         }
         let count = files.count
-        let bytes = files.reduce(Int64(0)) { $0 + ($1.file.deleted ? 0 : $1.file.size) }
+        let bytes = files.reduce(Int64(0)) { $0 + ($1.file.deleted ? 0 : $1.file.dataSize) }
         detail.update(id) { $0.receive = rows; $0.receiveCount = count; $0.receiveBytes = bytes }
     }
 
@@ -790,7 +790,7 @@ actor SyncEngine {
         }
         status[id]?.state = .syncing
         status[id]?.needItems = needs.count
-        status[id]?.needBytes = needs.reduce(0) { $0 + ($1.file.deleted ? 0 : $1.file.size) }
+        status[id]?.needBytes = needs.reduce(0) { $0 + ($1.file.deleted ? 0 : $1.file.dataSize) }
         publish()
         // 받은 것은 다 끝날 때까지 모으지 않고 1초(또는 500개)마다 알린다 — 보낸 쪽 "보내기" 줄과 남은 개수가 받는 대로 줄게
         // (Syncthing 도 받는 동안 목록을 계속 보낸다). 목록 파일 저장은 10초마다
@@ -883,7 +883,7 @@ actor SyncEngine {
             run.finished.insert(g.name)
             if g.kind != .directory {
                 SyncFolderDetail.pushRecent(&recentReceived[id, default: []], SyncFolderDetail.Transfer(
-                    since: Date(), path: g.name, peer: from, done: g.deleted ? 0 : g.size, total: g.deleted ? 0 : g.size,
+                    since: Date(), path: g.name, peer: from, done: g.deleted ? 0 : g.dataSize, total: g.deleted ? 0 : g.dataSize,
                     active: false, later: f.isLater(g.name) ? true : nil, finished: true))
             }
             if let rec = f.files[g.name] { run.done += 1; run.unsent.append(rec) }
@@ -966,6 +966,8 @@ actor SyncEngine {
             }
         }
         for b in g.blocks {
+            // 0 블록은 묻지도 쓰지도 않는다: 끝에 파일 길이를 맞추면(truncate) 안 쓴 자리는 디스크의 빈칸(sparse)으로 남는다
+            if b.isZero { continue }
             // 같은 내용이면 저쪽에 안 묻고 내 파일에서 복사 (찾기표는 목록이 바뀔 때마다 그 파일만 고쳐 둔다)
             if let (n, off) = f.localBlock(b.hash), let src = try? FileHandle(forReadingFrom: f.url(of: n)) {
                 defer { try? src.close() }
@@ -1119,7 +1121,7 @@ actor SyncEngine {
         // 받을 것 · 파일 수 · 충돌 사본은 목록이 들고 있는 것(바뀐 이름만 다시 셈)을 쓴다
         let needs = f.pendingNeeds().filter { connected[$0.from] != nil }
         s.needItems = needs.count
-        s.needBytes = needs.reduce(0) { $0 + ($1.file.deleted ? 0 : $1.file.size) }
+        s.needBytes = needs.reduce(0) { $0 + ($1.file.deleted ? 0 : $1.file.dataSize) }
         // 파일 수는 폴더를 빼고 센다 (다른 Mac 의 수와 같은 기준)
         s.localFiles = f.localFileCount
         s.localBytes = f.localBytes
@@ -1184,8 +1186,8 @@ actor SyncEngine {
         sendingNow[id, default: [:]][peer] = busy
         let rows = sendable.map { file in
             SyncFolderDetail.Transfer(since: since[file.name] ?? now, path: file.name, peer: peer,
-                                      done: sent[id]?[peer]?[file.name] ?? 0, total: file.size,
-                                      active: busy[file.name] != nil && (sent[id]?[peer]?[file.name] ?? 0) < file.size)
+                                      done: sent[id]?[peer]?[file.name] ?? 0, total: file.dataSize,
+                                      active: busy[file.name] != nil && (sent[id]?[peer]?[file.name] ?? 0) < file.dataSize)
         }
         // 내용을 다 보낸 것(저쪽이 받았다고 알리기 전)은 빼고, 보내는 중 → 보내다 만 것 → 아직 안 보낸 것 순서로.
         // 보낼 것이 줄 수보다 많을 때 다 보낸 줄만 앞에 쌓여 있지 않게

@@ -212,8 +212,8 @@ final class SyncFolderIndex {
     struct Totals: Equatable {
         var count = 0
         var bytes: Int64 = 0
-        mutating func add(_ f: SyncFile) { count += 1; bytes += f.size }
-        mutating func remove(_ f: SyncFile) { count -= 1; bytes -= f.size }
+        mutating func add(_ f: SyncFile) { count += 1; bytes += f.dataSize }
+        mutating func remove(_ f: SyncFile) { count -= 1; bytes -= f.dataSize }
     }
 
     /// 이 기기 파일 수(폴더 빼고) · 크기(살아 있는 것 전부)
@@ -239,13 +239,13 @@ final class SyncFolderIndex {
     private func account(old: SyncFile?, new: SyncFile) {
         if let old, !old.deleted {
             if old.kind != .directory { localFileCount -= 1 }
-            localBytes -= old.size
+            localBytes -= old.dataSize
             if old.kind == .file { for b in old.blocks where blockOwner[b.hash]?.name == old.name { blockOwner[b.hash] = nil } }
         }
         if !new.deleted {
             if new.kind != .directory { localFileCount += 1 }
-            localBytes += new.size
-            if new.kind == .file { for b in new.blocks { blockOwner[b.hash] = (new.name, b.offset) } }
+            localBytes += new.dataSize
+            if new.kind == .file { for b in new.blocks where !b.isZero { blockOwner[b.hash] = (new.name, b.offset) } }
         }
         if !new.deleted, new.kind == .file, Self.isConflict(new.name) {
             conflictNames.insert(new.name)
@@ -654,20 +654,44 @@ final class SyncFolderIndex {
         return f
     }
 
+    /// 블록마다 해시. 디스크의 빈칸(sparse) 구간은 읽지 않고 0 블록 해시를 넣는다
+    /// (빈칸은 읽으면 0 이라 결과는 같고, 겉보기 수십 GB 인 파일도 실제 데이터만 읽는다)
     static func hashBlocks(_ url: URL, size: Int64) -> [SyncBlock]? {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? h.close() }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
         let bs = SyncFile.blockSize(for: size)
+        let zero = SyncBlock.zeroHashes[Int32(bs)]
         var blocks: [SyncBlock] = []
+        var buf = [UInt8](repeating: 0, count: bs)
         var offset: Int64 = 0
+        /// offset 뒤 처음 데이터가 있는 자리 (그 앞은 빈칸). 모르면 -1
+        var dataAt: Int64 = -1
         while true {
-            // 파일 끝이면 nil 이 온다(빈 Data 가 아님)
-            let chunk: Data
-            do { chunk = try h.read(upToCount: bs) ?? Data() } catch { return nil }
-            if chunk.isEmpty { break }
-            blocks.append(SyncBlock(offset: offset, size: Int32(chunk.count), hash: Data(SHA256.hash(data: chunk))))
-            offset += Int64(chunk.count)
-            if chunk.count < bs { break }
+            if let zero, offset + Int64(bs) <= size {
+                if dataAt < offset {
+                    let d = lseek(fd, off_t(offset), SEEK_DATA)
+                    // ENXIO: offset 뒤로 데이터가 없음 (끝까지 빈칸)
+                    dataAt = d >= 0 ? Int64(d) : (errno == ENXIO ? size : offset)
+                }
+                if dataAt >= offset + Int64(bs) {
+                    blocks.append(SyncBlock(offset: offset, size: Int32(bs), hash: zero))
+                    offset += Int64(bs)
+                    continue
+                }
+            }
+            var n = 0
+            while n < bs {
+                let r = buf.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + n, bs - n, off_t(offset) + off_t(n)) }
+                if r < 0 { if errno == EINTR { continue }; return nil }
+                if r == 0 { break }
+                n += r
+            }
+            if n == 0 { break }
+            let hash = buf.withUnsafeBytes { Data(SHA256.hash(data: UnsafeRawBufferPointer(rebasing: $0[0..<n]))) }
+            blocks.append(SyncBlock(offset: offset, size: Int32(n), hash: hash))
+            offset += Int64(n)
+            if n < bs { break }
         }
         return blocks
     }
