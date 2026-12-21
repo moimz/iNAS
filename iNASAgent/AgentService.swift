@@ -8,7 +8,8 @@ import Network
 /// 로그인 항목(LaunchAgent, KeepAlive)으로 늘 떠 있는 에이전트. 앱 안 `Contents/Library/LoginItems/iNASAgent.app`.
 /// - 시작 시 자동 연결: 로그인(시작)할 때 고른 공유를 연결한다.
 /// - 연결 해제 시 자동 연결: 깨어남 · 네트워크 변경 때 빠진 공유를 다시 연결하고,
-///   공유가 빠질 때 서버가 응답하지 않으면(끊김) 서버가 돌아올 때까지 1분마다 다시 시도한다.
+///   공유가 빠질 때 서버가 응답하지 않으면(끊김) 1분마다 다시 시도하되, 연속 3번 닿지 않으면 자동 연결을 멈추고
+///   "연결 실패"로 보여 준다. 그 뒤로는 사용자가 "지금 연결"로 붙일 때까지 자동으로 붙지 않는다 (사용자 2026-12-21).
 ///   서버가 응답하는데 빠졌으면 직접 꺼낸 것으로 보고 다음 깨어남 · 네트워크 변경까지 그대로 둔다.
 /// 연결은 본체(`iNAS --mount-only`)를 띄워서 한다(키체인 비밀번호는 본체 서명으로 읽는다).
 /// 한 일은 기록으로 남겨 XPC 로 앱 창에 알린다. 나중에 동기화도 이 프로세스에 들어온다.
@@ -57,9 +58,10 @@ final class AgentService: NSObject {
     /// 끊겨서 서버가 돌아오길 기다리는 서버
     private var waiting: Set<UUID> = []
     private var retryTimer: Timer?
-    private var retryCount = 0
-    /// 1분마다 60번(1시간) 해 보고 그만둔다.
-    private static let retryLimit = 60
+    /// 서버별 연속으로 닿지 않은 횟수 (연결 프로세스 한 번이 한 번. 그 안에서 6번 · 약 50초 두드린다)
+    private var failCounts: [UUID: Int] = [:]
+    /// 연속 3번 닿지 않으면 자동 연결을 멈춘다. 1분마다 끝없이 본체를 띄우면 그동안 Dock 에서 앱이 안 열렸다 (2026-12-21 맥북)
+    private static let failLimit = 3
 
     /// 폴더 동기화 (iCloud 로 기기 찾기 · 암호화 연결 · 엔진). 앱 창은 XPC 로 상태만 받는다
     let sync = SyncDiscovery()
@@ -95,7 +97,11 @@ final class AgentService: NSObject {
             MainActor.assumeIsolated { AgentService.shared.schedule(.wake, after: 5) }
         }
         center.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { AgentService.shared.refreshMounts() }
+            MainActor.assumeIsolated {
+                AgentService.shared.refreshMounts()
+                // 앱 창의 "지금 연결" 등으로 다 붙었으면 실패 표시를 지운다
+                AgentService.shared.clearRecoveredFailures()
+            }
         }
         center.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { note in
             let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
@@ -257,6 +263,17 @@ final class AgentService: NSObject {
         var servers = ServerStore.loadServers().filter { $0.enabled && !$0.host.isEmpty && !$0.shares.isEmpty }
         if trigger == .retry { servers = servers.filter { waiting.contains($0.id) } }
         if let only { servers = servers.filter { only.contains($0.id) } }
+        if trigger == .manual {
+            // 사용자가 직접 붙이면 실패 횟수를 처음부터 센다
+            for server in servers { failCounts[server.id] = nil }
+        } else {
+            // 자동 연결을 멈춘 서버는 사용자가 "지금 연결" 할 때까지 건너뛴다
+            let stopped = servers.filter { status.failure(for: $0.id) != nil }
+            if !stopped.isEmpty {
+                Log.app.info("확인(\(trigger.label, privacy: .public)): 연결 실패로 멈춘 서버 \(stopped.count)개는 건너뜀")
+                servers.removeAll { status.failure(for: $0.id) != nil }
+            }
+        }
         let current = MountTable.smbMounts()
         var targets: [ServerConfig] = []
         var missing: [String] = []
@@ -264,6 +281,8 @@ final class AgentService: NSObject {
             let gone = server.shares.filter { share in !current.contains { $0.matches(host: server.host, share: share) } }
             if gone.isEmpty {
                 waiting.remove(server.id)
+                failCounts[server.id] = nil
+                clearFailure(server.id)
                 continue
             }
             targets.append(server)
@@ -340,6 +359,8 @@ final class AgentService: NSObject {
             switch result.state {
             case .done:
                 waiting.remove(result.serverID)
+                failCounts[result.serverID] = nil
+                clearFailure(result.serverID)
                 let mounted = result.shares.filter { if case .mounted = $0.outcome { return true } else { return false } }
                 if !mounted.isEmpty {
                     record(.ok, "\(what): \(result.serverName) / \(mounted.map(\.share).joined(separator: ", "))")
@@ -350,11 +371,24 @@ final class AgentService: NSObject {
                     }
                 }
             case .unreachable:
-                // 다시 시도에서는 1분마다 같은 줄이 쌓이지 않게 남기지 않는다.
-                if trigger != .retry {
-                    record(.warn, "\(what): \(result.serverName) 서버 응답 없음 — 돌아오면 다시 연결합니다")
+                if trigger == .manual {
+                    // 사용자가 직접 한 것: 다시 시도하지 않고 실패로 보여 준다
+                    record(.warn, "\(what): \(result.serverName) 서버 응답 없음")
+                    markFailed(result, attempts: 1, manual: true)
+                    break
                 }
-                if ServerStore.loadAutoRemount() { wait(for: result.serverID) }
+                let count = (failCounts[result.serverID] ?? 0) + 1
+                failCounts[result.serverID] = count
+                if count >= Self.failLimit {
+                    record(.warn, "\(result.serverName): \(count)번 연속 연결하지 못해 자동 연결을 멈춥니다 — \"지금 연결\"로 다시 연결하세요")
+                    markFailed(result, attempts: count, manual: false)
+                } else {
+                    // 다시 시도에서는 1분마다 같은 줄이 쌓이지 않게 남기지 않는다.
+                    if trigger != .retry {
+                        record(.warn, "\(what): \(result.serverName) 서버 응답 없음 — 다시 시도합니다 (\(count)/\(Self.failLimit))")
+                    }
+                    if ServerStore.loadAutoRemount() { wait(for: result.serverID) }
+                }
             case .missingPassword:
                 record(.warn, "\(result.serverName): 키체인에 비밀번호가 없습니다")
             case .nothingSelected:
@@ -374,23 +408,48 @@ final class AgentService: NSObject {
     private func wait(for id: UUID) {
         waiting.insert(id)
         guard retryTimer == nil else { return }
-        retryCount = 0
         retryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             MainActor.assumeIsolated { AgentService.shared.retryTick() }
         }
     }
 
     private func retryTick() {
-        retryCount += 1
-        if retryCount > Self.retryLimit {
-            let names = ServerStore.loadServers().filter { waiting.contains($0.id) }.map(\.displayName)
-            record(.warn, "\(names.joined(separator: ", ")): 1시간 동안 응답이 없어 다시 시도를 멈춥니다")
-            waiting.removeAll()
-            stopRetryIfDone()
-            return
-        }
         guard !status.isRemounting else { return }
         check(.retry)
+    }
+
+    // MARK: 연결 실패 (자동 연결 멈춤)
+
+    private func markFailed(_ result: ServerResult, attempts: Int, manual: Bool) {
+        waiting.remove(result.serverID)
+        failCounts[result.serverID] = nil
+        var list = status.connectFailures ?? []
+        list.removeAll { $0.serverID == result.serverID }
+        list.append(ConnectFailure(serverID: result.serverID, serverName: result.serverName,
+                                   date: Date(), attempts: attempts, manual: manual))
+        status.connectFailures = list
+        stopRetryIfDone()
+    }
+
+    private func clearFailure(_ id: UUID) {
+        guard status.failure(for: id) != nil else { return }
+        status.connectFailures?.removeAll { $0.serverID == id }
+        broadcast()
+    }
+
+    /// 실패로 멈춘 서버의 공유가 (앱 창에서 직접 붙이는 등으로) 다 붙었으면 실패 표시를 지운다
+    fileprivate func clearRecoveredFailures() {
+        guard let failures = status.connectFailures, !failures.isEmpty else { return }
+        let current = MountTable.smbMounts()
+        for server in ServerStore.loadServers() where status.failure(for: server.id) != nil {
+            let all = !server.shares.isEmpty && server.shares.allSatisfy { share in
+                current.contains { $0.matches(host: server.host, share: share) }
+            }
+            if all {
+                record(.ok, "\(server.displayName): 다시 연결됨")
+                clearFailure(server.id)
+            }
+        }
     }
 
     private func stopRetryIfDone() {

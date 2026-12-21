@@ -119,7 +119,8 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        ConnectionDot(mounted: mounted, total: server.shares.count)
+                        ConnectionDot(mounted: mounted, total: server.shares.count,
+                                      failed: agent.status?.failure(for: server.id) != nil)
                     }
                     .tag(SidebarItem.server(server.id))
                     .contextMenu {
@@ -264,13 +265,19 @@ final class ClosureMenuItem: NSMenuItem {
     @objc private func run() { handler() }
 }
 
-/// 사이드바 서버 줄 오른쪽의 연결 상태 점: 모두 연결 초록 · 일부만 주황 · 하나도 없으면 없음
+/// 사이드바 서버 줄 오른쪽의 연결 상태 점: 모두 연결 초록 · 일부만 주황 · 연결 실패(자동 연결 멈춤) 빨강 · 하나도 없으면 없음
 struct ConnectionDot: View {
     let mounted: Int
     let total: Int
+    var failed = false
 
     var body: some View {
-        if total > 0, mounted > 0 {
+        if total > 0, mounted < total, failed {
+            Circle()
+                .fill(Color.red)
+                .frame(width: 8, height: 8)
+                .help("연결 실패 — 서버에서 \"지금 연결\"로 다시 연결하세요")
+        } else if total > 0, mounted > 0 {
             Circle()
                 .fill(mounted == total ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)

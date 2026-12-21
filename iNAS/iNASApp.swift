@@ -193,8 +193,9 @@ enum HeadlessRunner {
     static let reportArgument = MountCommand.reportArgument
 
     static func run() -> Never {
-        // Dock 아이콘이나 메뉴 막대가 나타나지 않게 한다.
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        // NSApplication 을 만들지 않는다. 만들면 LaunchServices 에 iNAS 앱으로 등록돼, 연결하는 동안(서버가 안 닿으면 50초쯤)
+        // 사용자가 Dock · Finder 에서 iNAS 를 열면 새로 뜨지 않고 이 창 없는 프로세스가 열림 요청을 받아 앱이 안 떴다
+        // (2026-12-21 맥북, 에이전트가 1분마다 띄워 거의 늘 떠 있었음). 연결 · 키체인 · 알림에는 NSApplication 이 필요 없다
 
         // 어떤 이유로든 멈추면 3분 뒤 강제로 끝낸다.
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) {

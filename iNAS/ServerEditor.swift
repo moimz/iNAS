@@ -3,6 +3,7 @@ import SwiftUI
 struct ServerEditor: View {
     @EnvironmentObject private var store: ServerStore
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var agent: AgentClient
 
     let original: ServerConfig
     @State private var draft: ServerConfig
@@ -185,6 +186,14 @@ struct ServerEditor: View {
             Label("키체인에 비밀번호가 없습니다.", systemImage: "key").foregroundStyle(.orange)
         } else if let failures = result?.failures, failures > 0 {
             Label("공유폴더 \(failures)개를 연결하지 못했습니다.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        } else if result == nil, mounted < total, let failure = agent.status?.failure(for: original.id) {
+            // 에이전트가 자동 연결을 멈춘 서버: "지금 연결"로 다시 붙인다
+            Label(failure.manual
+                  ? "연결 실패 — \(server.hostAndPort)에 닿지 않습니다. (\(failure.date.formatted(date: .omitted, time: .shortened)))"
+                  : "연결 실패 — \(failure.attempts)번 연속 닿지 않아 자동 연결을 멈췄습니다. (\(failure.date.formatted(date: .omitted, time: .shortened)))",
+                  systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .help("서버에 다시 닿을 수 있으면 \"지금 연결\"을 누르세요.")
         } else if total > 0 {
             Text(mounted == total ? "공유폴더 \(total)개 모두 연결됨" : "공유폴더 \(total)개 중 \(mounted)개 연결됨")
                 .foregroundStyle(.secondary)

@@ -58,6 +58,13 @@ struct AgentStatus: Codable, Equatable {
     var isRemounting = false
     /// 최근 기록 (새것이 앞)
     var events: [AgentEvent] = []
+    /// 연속으로 닿지 않아 자동 연결을 멈춘 서버. 사용자가 "지금 연결"로 붙이거나 공유가 다 붙으면 빠진다.
+    /// 옛 에이전트 상태에는 이 칸이 없어 선택 값으로 둔다
+    var connectFailures: [ConnectFailure]?
+
+    func failure(for serverID: UUID) -> ConnectFailure? {
+        connectFailures?.first { $0.serverID == serverID }
+    }
 
     static func decode(_ data: Data) -> AgentStatus? {
         try? JSONDecoder().decode(AgentStatus.self, from: data)
@@ -66,6 +73,18 @@ struct AgentStatus: Codable, Equatable {
     func encoded() -> Data {
         (try? JSONEncoder().encode(self)) ?? Data()
     }
+}
+
+/// 자동 연결을 멈춘 서버 한 곳 (앱 · 메뉴 막대에 "연결 실패"로 보여 준다)
+struct ConnectFailure: Codable, Equatable {
+    var serverID: UUID
+    var serverName: String
+    /// 마지막으로 실패한 때
+    var date: Date
+    /// 연속 실패 횟수 (사용자가 직접 한 "지금 연결"은 1)
+    var attempts: Int
+    /// 사용자가 직접 한 "지금 연결"이 실패한 것 (자동 연결 횟수와 따로 보여 준다)
+    var manual: Bool
 }
 
 /// 연결만 하고 끝나는 모드(`iNAS --mount-only`)의 인자. 에이전트가 이걸로 본체를 띄워 연결한다.

@@ -284,6 +284,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             let mark: Mark
             if busy {
                 (text, mark) = ("연결 중…", .busy)
+            } else if mounted < total, let failure = AgentService.shared.status.failure(for: server.id) {
+                (text, mark) = (failure.manual ? "연결 실패 — 서버에 닿지 않음"
+                                               : "연결 실패 — \(failure.attempts)번 연속 닿지 않아 자동 연결 멈춤", .offline)
             } else if total == 0 {
                 (text, mark) = ("고른 공유폴더 없음", .off)
             } else if mounted == total {
